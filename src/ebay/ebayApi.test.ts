@@ -1,0 +1,227 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { EbayApiError, EbayRateLimitError, UserInputError } from '../errors.js'
+import { FakeEbay, itemXml, testContext, tradingFailure, tradingOk, USER_TOKEN } from '../test/fakeEbay.js'
+import { mergeSpecifics, validateSpecifics, type AspectDefinition } from './aspects.js'
+import { resolveCondition } from './condition.js'
+import { restRequest, tradingCall } from './http.js'
+import { bulkUpdatePriceQuantity, inventoryItemPayload, offerUpdatePayload } from './inventory.js'
+import { classifyPicture, detectImageType, uploadLocalPicture } from './pictures.js'
+import { buildReviseItemXml, getItem, parseActivePage, reviseInventoryStatus } from './trading.js'
+
+let dir: string
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'ebay-mcp-'))
+})
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true })
+})
+
+describe('client HTTP', () => {
+  it('REST : en-têtes marketplace et jeton, erreurs eBay reprises sans jeton', async () => {
+    const fake = new FakeEbay().on('GET', '/sell/x', (req) => {
+      expect(req.headers['x-ebay-c-marketplace-id']).toBe('EBAY_FR')
+      expect(req.headers.authorization).toBe(`Bearer ${USER_TOKEN}`)
+      return { status: 400, body: { errors: [{ errorId: 25001, longMessage: 'Catégorie invalide' }] } }
+    })
+    const err = await restRequest(testContext(fake), 'GET', '/sell/x', { family: 'sell.inventory' }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(EbayApiError)
+    expect((err as Error).message).toBe('Catégorie invalide')
+    expect((err as Error).message).not.toContain(USER_TOKEN)
+  })
+
+  it('REST : 429 → EbayRateLimitError', async () => {
+    const fake = new FakeEbay().on('GET', '/sell/x', { status: 429, body: { errors: [{ message: 'Too many requests' }] } })
+    await expect(restRequest(testContext(fake), 'GET', '/sell/x', { family: 'sell.inventory' })).rejects.toBeInstanceOf(EbayRateLimitError)
+  })
+
+  it('REST : 404 → null si demandé', async () => {
+    const fake = new FakeEbay().on('GET', '/sell/x', { status: 404, body: {} })
+    expect(await restRequest(testContext(fake), 'GET', '/sell/x', { family: 'sell.inventory', notFoundAsNull: true })).toBeNull()
+  })
+
+  it('Trading : code 518 → EbayRateLimitError ; autre erreur → EbayApiError', async () => {
+    const fake = new FakeEbay()
+      .trading('GetItem', tradingFailure('GetItem', [{ code: '518', message: 'Call usage limit has been reached' }]))
+      .trading('GeteBayDetails', tradingFailure('GeteBayDetails', [{ code: '17', message: 'Objet introuvable' }]))
+    const ctx = testContext(fake)
+    await expect(tradingCall(ctx, 'GetItem', '')).rejects.toBeInstanceOf(EbayRateLimitError)
+    await expect(tradingCall(ctx, 'GeteBayDetails', '')).rejects.toThrow('Objet introuvable (code 17)')
+    expect(fake.requests[0]?.headers['x-ebay-api-siteid']).toBe('71')
+  })
+})
+
+describe('Trading', () => {
+  it('GetItem : lit les champs sans confondre les variantes', async () => {
+    const fake = new FakeEbay().trading(
+      'GetItem',
+      tradingOk(
+        'GetItem',
+        itemXml({
+          itemId: '111',
+          sku: 'SKU-1',
+          description: '<p>Bonjour & bienvenue</p>',
+          quantity: 5,
+          sold: 2,
+          specifics: { Marque: ['Apple'], Couleur: ['Noir', 'Gris'] },
+          variations: true
+        })
+      )
+    )
+    const item = await getItem(testContext(fake), '111')
+    expect(item).toMatchObject({
+      itemId: '111',
+      sku: 'SKU-1',
+      descriptionHtml: '<p>Bonjour & bienvenue</p>',
+      categoryId: '9355',
+      price: 19.9,
+      currency: 'EUR',
+      quantityAvailable: 3,
+      hasVariations: true,
+      specifics: { Marque: ['Apple'], Couleur: ['Noir', 'Gris'] },
+      profiles: { shippingProfileId: 'SHIP1', returnProfileId: 'RET1', paymentProfileId: 'PAY1' }
+    })
+    expect(item.specifics.Taille).toBeUndefined()
+    expect(item.variations).toEqual([{ sku: 'SKU-1-1', price: 10, quantityAvailable: 2, specifics: { Taille: ['M'] } }])
+  })
+
+  it('ReviseFixedPriceItem : description en CDATA, caractéristiques complètes, XML échappé', () => {
+    const xml = buildReviseItemXml('111', {
+      title: 'Coque <iPhone> & co',
+      descriptionHtml: '<p>a]]>b</p>',
+      specifics: { Marque: ['Apple'], Vide: [] },
+      pictures: ['https://i.ebayimg.com/a.jpg'],
+      profiles: { shippingProfileId: 'S2' }
+    })
+    expect(xml).toContain('<Title>Coque &lt;iPhone&gt; &amp; co</Title>')
+    expect(xml).toContain('<Description><![CDATA[<p>a]]]]><![CDATA[>b</p>]]></Description>')
+    expect(xml).toContain('<NameValueList><Name>Marque</Name><Value>Apple</Value></NameValueList>')
+    expect(xml).not.toContain('Vide')
+    expect(xml).toContain('<ShippingProfileID>S2</ShippingProfileID>')
+    expect(xml).not.toContain('ReturnProfileID')
+  })
+
+  it('ReviseInventoryStatus : échec partiel annonce par annonce', async () => {
+    const fake = new FakeEbay().trading('ReviseInventoryStatus', (req) => {
+      expect(req.body).toContain('<ItemID>1</ItemID><StartPrice currencyID="EUR">12.50</StartPrice>')
+      return {
+        text: `<?xml version="1.0"?><ReviseInventoryStatusResponse><Ack>Failure</Ack>
+<Errors><ShortMessage>Annonce terminée</ShortMessage><LongMessage>L'annonce 2 est terminée.</LongMessage><ErrorCode>21916750</ErrorCode><SeverityCode>Error</SeverityCode><ErrorParameters ParamID="0"><Value>2</Value></ErrorParameters></Errors>
+<InventoryStatus><ItemID>1</ItemID><StartPrice>12.5</StartPrice></InventoryStatus></ReviseInventoryStatusResponse>`
+      }
+    })
+    const results = await reviseInventoryStatus(testContext(fake), [
+      { itemId: '1', price: 12.5 },
+      { itemId: '2', quantity: 3 }
+    ])
+    expect(results[0]).toMatchObject({ itemId: '1', ok: true })
+    expect(results[1]).toMatchObject({ itemId: '2', ok: false })
+    expect(results[1]?.error).toContain('terminée')
+  })
+
+  it('ReviseInventoryStatus : 4 annonces maximum', async () => {
+    const updates = ['1', '2', '3', '4', '5'].map((itemId) => ({ itemId, quantity: 1 }))
+    await expect(reviseInventoryStatus(testContext(new FakeEbay()), updates)).rejects.toThrow(/4 annonces/)
+  })
+
+  it('GetMyeBaySelling : pages et annonces à variantes repérées', () => {
+    const page = parseActivePage(`<GetMyeBaySellingResponse><Ack>Success</Ack><ActiveList><ItemArray>
+<Item><ItemID>1</ItemID><SKU>A</SKU><Title>Un</Title><Quantity>4</Quantity><QuantityAvailable>3</QuantityAvailable><SellingStatus><CurrentPrice currencyID="EUR">5.00</CurrentPrice></SellingStatus></Item>
+<Item><ItemID>2</ItemID><Title>Deux</Title><Variations><Variation><SKU>X</SKU><Quantity>1</Quantity></Variation></Variations></Item>
+</ItemArray><PaginationResult><TotalNumberOfPages>3</TotalNumberOfPages><TotalNumberOfEntries>401</TotalNumberOfEntries></PaginationResult></ActiveList></GetMyeBaySellingResponse>`)
+    expect(page.totalPages).toBe(3)
+    expect(page.totalEntries).toBe(401)
+    expect(page.items[0]).toMatchObject({ itemId: '1', sku: 'A', price: 5, quantityAvailable: 3, hasVariations: false })
+    expect(page.items[1]).toMatchObject({ itemId: '2', sku: null, hasVariations: true })
+  })
+})
+
+describe('Inventory', () => {
+  it('retire les champs en lecture seule avant écriture', () => {
+    expect(inventoryItemPayload({ sku: 'A', groupIds: ['g'], product: { title: 't' } })).toEqual({ product: { title: 't' } })
+    expect(
+      offerUpdatePayload({ offerId: '1', sku: 'A', status: 'PUBLISHED', listing: { listingId: '9' }, marketplaceId: 'EBAY_FR', format: 'FIXED_PRICE', categoryId: '5' })
+    ).toEqual({ categoryId: '5' })
+  })
+
+  it('bulk_update_price_quantity : 25 maximum, prix et quantité', async () => {
+    const fake = new FakeEbay().on('POST', '/sell/inventory/v1/bulk_update_price_quantity', (req) => {
+      const body = req.json<{ requests: Array<Record<string, unknown>> }>()
+      expect(body.requests[0]).toEqual({
+        sku: 'A',
+        offers: [{ offerId: 'O1', availableQuantity: 2, price: { value: '9.90', currency: 'EUR' } }],
+        shipToLocationAvailability: { quantity: 2 }
+      })
+      return { body: { responses: [{ sku: 'A', offerId: 'O1', statusCode: 200 }] } }
+    })
+    const ctx = testContext(fake)
+    expect(await bulkUpdatePriceQuantity(ctx, [{ sku: 'A', offerId: 'O1', price: 9.9, quantity: 2 }])).toHaveLength(1)
+    const many = Array.from({ length: 26 }, (_, i) => ({ sku: `S${i}`, offerId: `O${i}`, quantity: 1 }))
+    await expect(bulkUpdatePriceQuantity(ctx, many)).rejects.toThrow(/25/)
+  })
+})
+
+describe('photos', () => {
+  it('classe les sources', () => {
+    expect(classifyPicture('https://i.ebayimg.com/images/g/x/s-l1600.jpg').kind).toBe('ebay')
+    expect(classifyPicture('https://exemple.fr/a.jpg').kind).toBe('url')
+    expect(classifyPicture('/home/moi/a.jpg').kind).toBe('file')
+    expect(() => classifyPicture('http://exemple.fr/a.jpg')).toThrow(UserInputError)
+    expect(() => classifyPicture('photos/a.jpg')).toThrow(/absolu/)
+  })
+
+  it('reconnaît le vrai type de fichier', () => {
+    expect(detectImageType(Buffer.from([0xff, 0xd8, 0xff, 0xe0]))).toBe('image/jpeg')
+    expect(detectImageType(Buffer.from('not an image'))).toBeNull()
+  })
+
+  it('envoie un fichier local en multipart et refuse un faux JPEG', async () => {
+    const jpeg = join(dir, 'objet.jpg')
+    await writeFile(jpeg, Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(100)]))
+    const fake = new FakeEbay().trading('UploadSiteHostedPictures', (req) => {
+      expect(req.headers['content-type']).toMatch(/^multipart\/form-data; boundary=/)
+      expect(req.body).toContain('name="XML Payload"')
+      return { text: tradingOk('UploadSiteHostedPictures', '<SiteHostedPictureDetails><FullURL>https://i.ebayimg.com/00/s/x.jpg</FullURL></SiteHostedPictureDetails>') }
+    })
+    expect(await uploadLocalPicture(testContext(fake), jpeg)).toBe('https://i.ebayimg.com/00/s/x.jpg')
+    const fakeJpeg = join(dir, 'faux.jpg')
+    await writeFile(fakeJpeg, 'texte')
+    await expect(uploadLocalPicture(testContext(fake), fakeJpeg)).rejects.toThrow(/Format de photo/)
+  })
+})
+
+describe('caractéristiques et états', () => {
+  const defs: AspectDefinition[] = [
+    { name: 'Marque', required: true, usage: 'REQUIRED', mode: 'FREE_TEXT', cardinality: 'SINGLE', dataType: 'STRING', maxLength: 65, values: ['Apple', 'Samsung'] },
+    { name: 'Type', required: true, usage: 'REQUIRED', mode: 'SELECTION_ONLY', cardinality: 'SINGLE', dataType: 'STRING', maxLength: null, values: ['Coque', 'Écran'] },
+    { name: 'Couleur', required: false, usage: 'RECOMMENDED', mode: 'FREE_TEXT', cardinality: 'MULTI', dataType: 'STRING', maxLength: 30, values: [] }
+  ]
+
+  it('normalise noms et valeurs, signale les erreurs', () => {
+    const ok = validateSpecifics(defs, { marque: ['apple'], type: ['ecran'], Couleur: ['Noir', 'Gris'] })
+    expect(ok.errors).toEqual([])
+    expect(ok.specifics).toEqual({ Marque: ['Apple'], Type: ['Écran'], Couleur: ['Noir', 'Gris'] })
+
+    const ko = validateSpecifics(defs, { Type: ['Chargeur'], Couleur: ['x'.repeat(31)], Perso: ['v'] })
+    expect(ko.errors.join('\n')).toMatch(/Chargeur.*non autorisée/)
+    expect(ko.errors.join('\n')).toMatch(/trop longue/)
+    expect(ko.errors.join('\n')).toMatch(/obligatoire manquante : « Marque »/)
+    expect(ko.warnings.join('\n')).toMatch(/Perso/)
+
+    expect(validateSpecifics(defs, { Marque: ['Apple', 'Samsung'], Type: ['Coque'] }).errors[0]).toMatch(/une seule valeur/)
+  })
+
+  it('fusionne : null supprime, remplacement complet possible', () => {
+    const current = { Marque: ['Apple'], Couleur: ['Noir'] }
+    expect(mergeSpecifics(current, { couleur: null, Modèle: 'iPhone 12' })).toEqual({ Marque: ['Apple'], Modèle: ['iPhone 12'] })
+    expect(mergeSpecifics(current, { Marque: ['Samsung'] }, true)).toEqual({ Marque: ['Samsung'] })
+  })
+
+  it('résout les états', () => {
+    expect(resolveCondition(3000).enum).toBe('USED_EXCELLENT')
+    expect(resolveCondition('new').id).toBe('1000')
+    expect(() => resolveCondition('Bof')).toThrow(UserInputError)
+  })
+})

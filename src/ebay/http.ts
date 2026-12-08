@@ -120,28 +120,63 @@ export function describeTradingErrors(errors: TradingMessage[]): string {
   return errors.map((e) => (e.code ? `${e.longMessage || e.shortMessage} (code ${e.code})` : e.longMessage)).join(' | ')
 }
 
-/** Appel Trading qui ne lève pas sur un Ack=Failure/PartialFailure (utile pour les lots). */
-export async function tradingRequest(ctx: EbayContext, callName: string, innerXml: string): Promise<TradingResponse> {
-  await ctx.beforeCall({ api: 'trading', call: callName })
-  const token = await ctx.getUserAccessToken()
-  const body = `<?xml version="1.0" encoding="utf-8"?>
+function tradingEnvelope(callName: string, innerXml: string): string {
+  return `<?xml version="1.0" encoding="utf-8"?>
 <${callName}Request xmlns="urn:ebay:apis:eBLBaseComponents">
   <ErrorLanguage>fr_FR</ErrorLanguage>
   <WarningLevel>High</WarningLevel>
 ${innerXml}
 </${callName}Request>`
+}
+
+export interface TradingAttachment {
+  data: Buffer
+  filename: string
+  contentType: string
+}
+
+function multipartBody(xmlPayload: string, file: TradingAttachment, boundary: string): Buffer {
+  // eBay impose l'ordre : la partie « XML Payload » précède la partie binaire.
+  const head = Buffer.from(
+    `--${boundary}\r\n` +
+      'Content-Disposition: form-data; name="XML Payload"\r\n' +
+      'Content-Type: text/xml; charset=utf-8\r\n\r\n' +
+      `${xmlPayload}\r\n` +
+      `--${boundary}\r\n` +
+      `Content-Disposition: form-data; name="image"; filename="${file.filename.replace(/["\r\n]/g, '')}"\r\n` +
+      `Content-Type: ${file.contentType}\r\n` +
+      'Content-Transfer-Encoding: binary\r\n\r\n',
+    'utf-8'
+  )
+  return Buffer.concat([head, file.data, Buffer.from(`\r\n--${boundary}--\r\n`, 'utf-8')])
+}
+
+/**
+ * Appel Trading qui ne lève pas sur un Ack=Failure/PartialFailure (utile pour les lots).
+ * Avec `attachment`, la requête part en multipart (UploadSiteHostedPictures).
+ */
+export async function tradingRequest(
+  ctx: EbayContext,
+  callName: string,
+  innerXml: string,
+  attachment?: TradingAttachment
+): Promise<TradingResponse> {
+  await ctx.beforeCall({ api: 'trading', call: callName })
+  const token = await ctx.getUserAccessToken()
+  const xmlPayload = tradingEnvelope(callName, innerXml)
+  const boundary = `----ebayListingMcp${Date.now().toString(16)}${Math.random().toString(16).slice(2)}`
 
   const response = await ctx.fetch(tradingEndpoint(ctx.environment), {
     method: 'POST',
     headers: {
-      'Content-Type': 'text/xml; charset=utf-8',
+      'Content-Type': attachment ? `multipart/form-data; boundary=${boundary}` : 'text/xml; charset=utf-8',
       'X-EBAY-API-COMPATIBILITY-LEVEL': TRADING_COMPAT_LEVEL,
       'X-EBAY-API-CALL-NAME': callName,
       'X-EBAY-API-SITEID': ctx.siteId,
       'X-EBAY-API-IAF-TOKEN': token
     },
-    body,
-    signal: AbortSignal.timeout(60_000)
+    body: attachment ? new Uint8Array(multipartBody(xmlPayload, attachment, boundary)) : xmlPayload,
+    signal: AbortSignal.timeout(attachment ? 120_000 : 60_000)
   })
   const xml = await response.text()
   if (!response.ok) {
@@ -159,12 +194,16 @@ ${innerXml}
 }
 
 /** Appel Trading qui lève une `EbayApiError` dès qu'eBay renvoie une erreur. */
-export async function tradingCall(ctx: EbayContext, callName: string, innerXml: string): Promise<TradingResponse> {
-  const res = await tradingRequest(ctx, callName, innerXml)
+export async function tradingCall(
+  ctx: EbayContext,
+  callName: string,
+  innerXml: string,
+  attachment?: TradingAttachment
+): Promise<TradingResponse> {
+  const res = await tradingRequest(ctx, callName, innerXml, attachment)
   if (res.ack !== 'Success' && res.ack !== 'Warning') {
     const code = res.errors[0]?.code
     throw new EbayApiError(describeTradingErrors(res.errors) || `${callName} : échec (Ack=${res.ack})`, undefined, code)
   }
   return res
 }
-
