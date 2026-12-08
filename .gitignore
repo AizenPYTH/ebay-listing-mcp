@@ -1,0 +1,11 @@
+node_modules/
+dist/
+coverage/
+*.log
+.env
+.env.*
+!.env.example
+# Données locales (tokens chiffrés, sauvegardes, caches) — jamais commitées
+data/
+*.enc
+config.local.json

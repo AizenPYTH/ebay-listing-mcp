@@ -1,0 +1,170 @@
+/**
+ * Client HTTP eBay (REST JSON + Trading XML), sans Electron. Adapté de `main/ebay/client.ts` et
+ * `tradingClient.ts` d'EBAY MANAGER. Les erreurs ne reprennent que les messages renvoyés par eBay,
+ * jamais les en-têtes ni le jeton.
+ */
+import { EbayApiError, EbayRateLimitError } from '../errors.js'
+import { apiBaseUrl, tradingEndpoint, type EbayContext, type RestFamily } from './context.js'
+import { getTags, getTagText } from './xml.js'
+
+export const TRADING_COMPAT_LEVEL = '1193'
+
+interface RestErrorPayload {
+  errors?: Array<{ message?: string; longMessage?: string; errorId?: number; parameters?: Array<{ name?: string; value?: string }> }>
+  warnings?: Array<{ message?: string; longMessage?: string }>
+}
+
+export interface RestOptions {
+  family: RestFamily
+  query?: Record<string, string | number | undefined>
+  body?: unknown
+  auth?: 'user' | 'app'
+  baseUrl?: string
+  /** Statuts considérés comme « absent » : renvoie null au lieu de lever une erreur. */
+  notFoundAsNull?: boolean
+}
+
+const RATE_LIMIT_TEXT =
+  /usage limit|call limit|rate limit|too many requests|exceeded (the )?(daily|hourly|call|usage)|limite d'(utilisation|appels)/i
+
+export function isRateLimitText(text: string): boolean {
+  return RATE_LIMIT_TEXT.test(text)
+}
+
+export async function restRequest<T>(
+  ctx: EbayContext,
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+  path: string,
+  options: RestOptions
+): Promise<T | null> {
+  await ctx.beforeCall({ api: 'rest', family: options.family })
+  const token = options.auth === 'app' ? await ctx.getAppAccessToken() : await ctx.getUserAccessToken()
+  const url = new URL(`${options.baseUrl ?? apiBaseUrl(ctx.environment)}${path}`)
+  for (const [key, value] of Object.entries(options.query ?? {})) {
+    if (value !== undefined) url.searchParams.set(key, String(value))
+  }
+
+  const response = await ctx.fetch(url.toString(), {
+    method,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      'Accept-Language': ctx.contentLanguage,
+      'Content-Language': ctx.contentLanguage,
+      'X-EBAY-C-MARKETPLACE-ID': ctx.marketplaceId
+    },
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    signal: AbortSignal.timeout(30_000)
+  })
+
+  if (response.status === 204) return null as T | null
+  const text = await response.text()
+  let data: (T & RestErrorPayload) | null = null
+  if (text) {
+    try {
+      data = JSON.parse(text) as T & RestErrorPayload
+    } catch {
+      data = null
+    }
+  }
+
+  if (!response.ok) {
+    if (options.notFoundAsNull && response.status === 404) return null
+    const first = data?.errors?.[0]
+    const message =
+      first?.longMessage || first?.message || `Erreur eBay (HTTP ${response.status}) sur ${method} ${path.split('?')[0]}`
+    const code = first?.errorId !== undefined ? String(first.errorId) : undefined
+    if (response.status === 429 || code === '2001' || isRateLimitText(message)) {
+      throw new EbayRateLimitError(`Limite d'appels eBay atteinte : ${message}`, response.status, code)
+    }
+    throw new EbayApiError(message, response.status, code)
+  }
+  return (data ?? ({} as T)) as T
+}
+
+export interface TradingMessage {
+  code: string
+  severity: string
+  shortMessage: string
+  longMessage: string
+}
+
+export interface TradingResponse {
+  xml: string
+  ack: string
+  errors: TradingMessage[]
+  warnings: TradingMessage[]
+}
+
+/** Codes Trading de dépassement de quota (518 = limite d'utilisation de l'appel). */
+const TRADING_RATE_LIMIT_CODES = new Set(['518', '218050', '21919165'])
+
+function parseTradingMessages(xml: string): { errors: TradingMessage[]; warnings: TradingMessage[] } {
+  const errors: TradingMessage[] = []
+  const warnings: TradingMessage[] = []
+  for (const block of getTags(xml, 'Errors')) {
+    const msg: TradingMessage = {
+      code: getTagText(block, 'ErrorCode') ?? '',
+      severity: getTagText(block, 'SeverityCode') ?? 'Error',
+      shortMessage: getTagText(block, 'ShortMessage') ?? '',
+      longMessage: getTagText(block, 'LongMessage') ?? getTagText(block, 'ShortMessage') ?? ''
+    }
+    if (msg.severity.toLowerCase() === 'warning') warnings.push(msg)
+    else errors.push(msg)
+  }
+  return { errors, warnings }
+}
+
+export function describeTradingErrors(errors: TradingMessage[]): string {
+  return errors.map((e) => (e.code ? `${e.longMessage || e.shortMessage} (code ${e.code})` : e.longMessage)).join(' | ')
+}
+
+/** Appel Trading qui ne lève pas sur un Ack=Failure/PartialFailure (utile pour les lots). */
+export async function tradingRequest(ctx: EbayContext, callName: string, innerXml: string): Promise<TradingResponse> {
+  await ctx.beforeCall({ api: 'trading', call: callName })
+  const token = await ctx.getUserAccessToken()
+  const body = `<?xml version="1.0" encoding="utf-8"?>
+<${callName}Request xmlns="urn:ebay:apis:eBLBaseComponents">
+  <ErrorLanguage>fr_FR</ErrorLanguage>
+  <WarningLevel>High</WarningLevel>
+${innerXml}
+</${callName}Request>`
+
+  const response = await ctx.fetch(tradingEndpoint(ctx.environment), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'text/xml; charset=utf-8',
+      'X-EBAY-API-COMPATIBILITY-LEVEL': TRADING_COMPAT_LEVEL,
+      'X-EBAY-API-CALL-NAME': callName,
+      'X-EBAY-API-SITEID': ctx.siteId,
+      'X-EBAY-API-IAF-TOKEN': token
+    },
+    body,
+    signal: AbortSignal.timeout(60_000)
+  })
+  const xml = await response.text()
+  if (!response.ok) {
+    const msg = `Trading ${callName} : HTTP ${response.status}`
+    if (response.status === 429 || isRateLimitText(xml)) throw new EbayRateLimitError(`Limite d'appels eBay atteinte (${msg}).`, response.status)
+    throw new EbayApiError(msg, response.status)
+  }
+  const ack = getTagText(xml, 'Ack') ?? 'Failure'
+  const { errors, warnings } = parseTradingMessages(xml)
+  const limitHit = errors.find((e) => TRADING_RATE_LIMIT_CODES.has(e.code) || isRateLimitText(e.longMessage))
+  if (limitHit) {
+    throw new EbayRateLimitError(`Limite d'appels eBay atteinte : ${describeTradingErrors([limitHit])}`, response.status, limitHit.code)
+  }
+  return { xml, ack, errors, warnings }
+}
+
+/** Appel Trading qui lève une `EbayApiError` dès qu'eBay renvoie une erreur. */
+export async function tradingCall(ctx: EbayContext, callName: string, innerXml: string): Promise<TradingResponse> {
+  const res = await tradingRequest(ctx, callName, innerXml)
+  if (res.ack !== 'Success' && res.ack !== 'Warning') {
+    const code = res.errors[0]?.code
+    throw new EbayApiError(describeTradingErrors(res.errors) || `${callName} : échec (Ack=${res.ack})`, undefined, code)
+  }
+  return res
+}
+
