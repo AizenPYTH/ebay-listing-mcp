@@ -21,7 +21,6 @@ export type RestFamily =
   | 'sell.metadata'
   | 'commerce.identity'
   | 'developer.analytics'
-  | 'photo.download'
 
 export interface EbayContext {
   readonly sellerId: string
