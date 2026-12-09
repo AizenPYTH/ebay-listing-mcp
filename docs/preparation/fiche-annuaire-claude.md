@@ -14,7 +14,7 @@
 | Descriptions fidèles, sans instruction d'appeler des outils non demandés | [checklist](https://claude.com/docs/connectors/building/review-criteria) | ✅ (à relire juste avant la soumission) |
 | Messages d'erreur détaillés | [checklist](https://claude.com/docs/connectors/building/review-criteria) | ✅ |
 | Fiche : nom (100 caractères max), phrase d'accroche (200), description (2 000), 1 à 5 catégories, URL de documentation, URL de politique de confidentialité, contact support, icône, identifiant (*slug*) **définitif** | [soumission](https://claude.com/docs/connectors/building/submission) | ⏳ brouillon en section 2 |
-| Politique de confidentialité (une politique absente ou incomplète est un motif de refus) | [soumission](https://claude.com/docs/connectors/building/submission) | ⛔ pas finalisée |
+| Politique de confidentialité (une politique absente ou incomplète est un motif de refus) | [soumission](https://claude.com/docs/connectors/building/submission) | ✅ version complète prête (commit 8e03ea7), à mettre en ligne |
 | « Test & launch » : confirmer que **chaque outil** a été appelé depuis Claude | [checklist](https://claude.com/docs/connectors/building/review-criteria) | ⛔ outils d'écriture pas encore testés (tests-sandbox.md) |
 | **Compte de test avec des données d'exemple** pour les examinateurs, et **au moins 3 exemples de requêtes** qui fonctionnent | [politique de l'annuaire](https://support.claude.com/en/articles/13145358-anthropic-software-directory-policy) ; [tests](https://claude.com/docs/connectors/building/testing) (ne jamais mettre d'identifiants dans le portail : l'examinateur les demande par e-mail) | ⛔ compte de test à prévoir ; exemples en section 3 |
 | Étape conformité : 7 engagements à accepter (règles de l'annuaire, usage d'API propres ou tierces, transactions financières, génération de médias par IA, injection de requêtes, collecte de données de conversation, documentation publique) | [soumission](https://claude.com/docs/connectors/building/submission) | ⏳ question sur l'API tierce (eBay) : voir section 6 |
@@ -46,13 +46,35 @@
 - **Catégories (1 à 5) :** à choisir dans la liste du portail (liste non publiée) ; proposition : commerce /
   productivité.
 - **Documentation :** `https://listingflow-lilac.vercel.app/documentation` (provisoire)
-- **Politique de confidentialité :** `https://listingflow-lilac.vercel.app/confidentialite` (provisoire, ⛔ à finaliser)
+- **Politique de confidentialité :** `https://listingflow-lilac.vercel.app/confidentialite` (provisoire)
 - **Support :** farouqdib@gmail.com
-- **Icône :** à créer, originale, sans logo ni couleurs d'eBay. Aucun format officiel n'a été trouvé pour les
-  connecteurs ; à titre indicatif seulement, les extensions de bureau demandent du PNG 512×512 transparent.
+- **Icône :** proposition originale (étiquette de prix et flux, violet, sans logo ni couleurs d'eBay), PNG 512×512
+  transparent et SVG.
 - **Ce que fait le connecteur :** lit **et** modifie des données (annonces eBay).
 - **Données (étape du portail) :** API tierce (eBay), utilisée avec l'autorisation OAuth de chaque vendeur, dans
   le cadre du contrat API eBay ; aucune donnée de santé ; aucun contenu sponsorisé.
+
+## 2 bis. Version anglaise de la fiche
+
+- **Name:** ListingFlow
+- **Tagline:** Create and edit your eBay France listings from Claude, with a preview and your confirmation before every change.
+- **Description:**
+  ListingFlow connects Claude to your eBay France seller account. Ask in plain language; Claude prepares the
+  changes and ListingFlow applies them only after you confirm.
+  - Search and read your listings, check a category's required item specifics, view your business policies and API quota.
+  - Create listings (title, description, photos, item specifics, price, quantity).
+  - Edit live listings, one or many at once (price, quantity, title, description, photos, item specifics).
+  - Undo a change thanks to automatic backups (kept 30 days).
+  - Safety: mandatory preview and explicit confirmation before any write; encrypted eBay tokens; no access to
+    orders, messages, payments or buyers; no cookies; the server never calls an AI model.
+  - Requires an eBay France seller account. Free.
+  - Independent service, not affiliated with eBay Inc. or Anthropic.
+- **Example prompts:**
+  1. "Show my active listings that contain 'vintage'."
+  2. "Which item specifics are required to sell a leather jacket on eBay France?"
+  3. "Lower the price of my leather jacket listings by 5% and show me the preview before applying."
+  4. "Create a listing for this desk lamp from these photos, in the right category."
+  5. "Undo the last price change."
 
 ## 3. Exemples de requêtes (au moins 3 exigés)
 
@@ -62,7 +84,7 @@
 4. « Crée une annonce pour cette lampe de bureau à partir de ces photos, dans la bonne catégorie. » (écriture, avec confirmation)
 5. « Annule la dernière modification de prix. » (écriture, avec confirmation)
 
-⛔ Elles devront avoir été testées (sandbox), puis rejouées sur le compte de test fourni aux examinateurs.
+À rejouer sur le compte de test fourni aux examinateurs.
 
 ## 4. Éléments de sécurité et de compatibilité à fournir
 
