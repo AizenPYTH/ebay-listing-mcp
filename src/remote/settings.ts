@@ -25,9 +25,12 @@ export interface RemoteSettings {
   /** Éditeur du service (personne ou société) et contact support, affichés sur les pages légales. */
   publisherName: string
   supportEmail: string
-  /** Mentions légales : adresse et statut de l'éditeur (null = « à compléter » affiché sur la page). */
+  /** Mentions légales : adresse, téléphone et statut de l'éditeur (null = « à compléter » affiché sur la page). */
   publisherAddress: string | null
+  publisherPhone: string | null
   publisherStatus: string | null
+  /** Variables des mentions légales ignorées car elles ressemblent à un texte de remplacement (ex. « [ADRESSE] »). */
+  ignoredLegalVars: string[]
   /** Jeton de vérification des notifications eBay de suppression de compte (32 à 80 caractères). */
   ebayVerificationToken: string | null
   /** Durées de vie des jetons émis pour Claude. */
@@ -54,6 +57,24 @@ export const LISTINGFLOW = {
   publisherName: 'Farouq Dib',
   supportEmail: 'FAROUQDIB@gmail.com'
 } as const
+
+/**
+ * Texte de remplacement oublié dans une variable (« [ADRESSE POSTALE] », « à compléter », « TODO »…) :
+ * jamais publié tel quel, la page affiche alors l'encadré « à compléter ».
+ */
+export function looksLikePlaceholder(value: string): boolean {
+  return /[[\]{}<>]|[àa]\s*compl[ée]ter|\btodo\b|\bxxx+\b/i.test(value)
+}
+
+function legalVar(env: NodeJS.ProcessEnv, name: string, ignored: string[]): string | null {
+  const value = env[name]?.trim()
+  if (!value) return null
+  if (looksLikePlaceholder(value)) {
+    ignored.push(name)
+    return null
+  }
+  return value
+}
 
 function intVar(env: NodeJS.ProcessEnv, name: string, fallback: number, min: number, max: number): number {
   const raw = env[name]?.trim()
@@ -99,6 +120,7 @@ export function loadRemoteSettings(env: NodeJS.ProcessEnv = process.env): Remote
   const cronSecret = env.CRON_SECRET?.trim() || null
   if (cronSecret && cronSecret.length < 16) throw new ConfigError('CRON_SECRET doit faire au moins 16 caractères.')
 
+  const ignoredLegalVars: string[] = []
   const maxDuration = intVar(env, 'FUNCTION_MAX_DURATION_SECONDS', 300, 60, 900)
   const budget = intVar(env, 'OPERATION_TIME_BUDGET_SECONDS', maxDuration - 60, 30, maxDuration - 30)
 
@@ -113,8 +135,10 @@ export function loadRemoteSettings(env: NodeJS.ProcessEnv = process.env): Remote
     serviceDescription: env.SERVICE_DESCRIPTION?.trim() || LISTINGFLOW.serviceDescription,
     publisherName: env.PUBLISHER_NAME?.trim() || LISTINGFLOW.publisherName,
     supportEmail,
-    publisherAddress: env.PUBLISHER_ADDRESS?.trim() || null,
-    publisherStatus: env.PUBLISHER_STATUS?.trim() || null,
+    publisherAddress: legalVar(env, 'PUBLISHER_ADDRESS', ignoredLegalVars),
+    publisherPhone: legalVar(env, 'PUBLISHER_PHONE', ignoredLegalVars),
+    publisherStatus: legalVar(env, 'PUBLISHER_STATUS', ignoredLegalVars),
+    ignoredLegalVars,
     ebayVerificationToken: token,
     accessTokenTtlSeconds: intVar(env, 'ACCESS_TOKEN_TTL_SECONDS', 3600, 300, 86_400),
     refreshTokenTtlDays: intVar(env, 'REFRESH_TOKEN_TTL_DAYS', 60, 1, 365),

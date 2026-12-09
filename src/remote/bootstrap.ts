@@ -69,6 +69,9 @@ export async function prepareRemote(env: NodeJS.ProcessEnv, options: BootstrapOp
   const log = options.log ?? ((line: string) => console.error(line))
   if (!settings.ebayVerificationToken) log('[démarrage] EBAY_VERIFICATION_TOKEN absent : les notifications eBay de suppression de compte seront refusées.')
   if (!settings.cronSecret) log('[démarrage] CRON_SECRET absent : la tâche planifiée de nettoyage sera refusée.')
+  for (const name of settings.ignoredLegalVars) {
+    log(`[démarrage] ${name} ressemble à un texte de remplacement : ignoré, la page affiche « à compléter ».`)
+  }
 
   // Serveur partagé : jamais de lecture de fichiers locaux comme photos.
   setLocalPicturesAllowed(false)

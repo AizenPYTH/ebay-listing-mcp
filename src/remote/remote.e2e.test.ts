@@ -402,6 +402,11 @@ describe('connecteur en ligne', () => {
     // Informations juridiques absentes : signalées, jamais inventées.
     const legal = await (await localFetch(`${base}/mentions-legales`)).text()
     expect(legal).toContain('adresse postale à compléter')
+    expect(legal).toContain('numéro de téléphone à compléter')
+    expect(legal).not.toContain('à confirmer')
+    const terms = await (await localFetch(`${base}/conditions`)).text()
+    expect(terms).toContain('ListingFlow est gratuit.')
+    expect(terms).not.toContain('gratuité ou conditions tarifaires')
     expect(await (await localFetch(`${base}/confidentialite`)).text()).toContain('class="todo"')
     expect((await localFetch(`${base}/healthz`)).status).toBe(200)
     expect(await (await localFetch(`${base}/healthz/complet`)).json()).toEqual({ status: 'ok', base: 'ok' })

@@ -182,7 +182,8 @@ export function termsPage(settings: RemoteSettings): string {
 ${DRAFT}
 <ul>
 <li>Service édité par ${escapeHtml(settings.publisherName)}, réservé aux vendeurs de la place de marché eBay France.</li>
-<li>Service fourni « en l’état », sans garantie de disponibilité. ${todo('gratuité ou conditions tarifaires à préciser')}</li>
+<li>ListingFlow est gratuit.</li>
+<li>Service fourni « en l’état », sans garantie de disponibilité.</li>
 <li>Chaque écriture sur eBay n’a lieu qu’après ta confirmation explicite d’un aperçu : tu restes responsable du contenu de tes annonces
 et du respect des règles d’eBay.</li>
 <li>Des limites d’usage par vendeur protègent le quota d’appels partagé avec les autres utilisateurs.</li>
@@ -205,8 +206,9 @@ ${DRAFT}
 <li>Nom : ${escapeHtml(settings.publisherName)}</li>
 <li>Statut : ${settings.publisherStatus ? escapeHtml(settings.publisherStatus) : todo('particulier ou entreprise (et numéro SIRET le cas échéant) à compléter')}</li>
 <li>Adresse : ${settings.publisherAddress ? escapeHtml(settings.publisherAddress) : todo('adresse postale à compléter')}</li>
+<li>Téléphone : ${settings.publisherPhone ? escapeHtml(settings.publisherPhone) : todo('numéro de téléphone à compléter')}</li>
 <li>Contact : ${contact(settings)}</li>
-<li>Directeur de la publication : ${escapeHtml(settings.publisherName)} ${todo('à confirmer')}</li>
+<li>Directeur de la publication : ${escapeHtml(settings.publisherName)}</li>
 </ul>
 <h2>Hébergeur</h2>
 <p>Vercel Inc. ${todo('adresse et téléphone de l’hébergeur à recopier depuis la page légale officielle de Vercel')}</p>

@@ -246,8 +246,9 @@ Elle ne tourne que sur la **production** de chaque projet Vercel, jamais sur les
 | `SERVICE_DESCRIPTION` | non | phrase de présentation | « Assistant de gestion d'annonces pour vendeurs eBay » |
 | `PUBLISHER_NAME` | non | éditeur | `Farouq Dib` |
 | `SUPPORT_EMAIL` | non | e-mail de support public | `FAROUQDIB@gmail.com` |
-| `PUBLISHER_ADDRESS` | avant ouverture | adresse postale (mentions légales) | « à compléter » affiché |
+| `PUBLISHER_ADDRESS` | avant ouverture | adresse postale (mentions légales). Une valeur qui ressemble à un texte de remplacement (`[…]`, « à compléter », « TODO ») est ignorée, jamais publiée | « à compléter » affiché |
 | `PUBLISHER_STATUS` | avant ouverture | statut : particulier, ou entreprise + SIRET | « à compléter » affiché |
+| `PUBLISHER_PHONE` | avant ouverture | téléphone de l'éditeur (mentions légales d'une personne physique) | « à compléter » affiché |
 | `USER_DAILY_CALL_LIMIT` | non | appels eBay max par vendeur et par jour | `1000` |
 | `GLOBAL_TRADING_DAILY_LIMIT` | non | appels Trading max par jour, tous vendeurs | `4500` |
 | `MAX_LISTINGS_PER_OPERATION` | non | annonces max par opération (lots limités) | `100` |
