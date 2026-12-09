@@ -1,0 +1,378 @@
+/**
+ * Connecteur en ligne, de bout en bout, contre un faux eBay : découverte OAuth, enregistrement
+ * (DCR), consentement, retour eBay, PKCE, appels d'outils en HTTP, renouvellement avec rotation,
+ * révocation, suppression de compte signée par « eBay ». Le seul réseau utilisé est 127.0.0.1.
+ */
+import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import type { LoadedConfig } from '../config.js'
+import { classifyPicture } from '../ebay/pictures.js'
+import { FileTokenStore, MemoryKeyProvider, sellerDir } from '../ebay/tokenStore.js'
+import { FakeEbay, tradingOk } from '../test/fakeEbay.js'
+import { challengeResponse } from './accountDeletion.js'
+import { ACCOUNT_DELETION_PATH, createRemoteApp, type RemoteApp } from './httpApp.js'
+import { loadRemoteSettings } from './settings.js'
+import { RECONNECT_MESSAGE, sellerIdFor } from './tenants.js'
+
+// Le fetch réel est capturé avant que la configuration de test ne le bloque ; il ne sert qu'à 127.0.0.1.
+const realFetch = globalThis.fetch
+const localFetch: typeof fetch = (input, init) => {
+  const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
+  if (url.hostname !== '127.0.0.1') throw new Error(`Appel réseau interdit : ${url.hostname}`)
+  return realFetch(input, init)
+}
+
+const EBAY_REFRESH = 'v^1.1#i^1#EBAY-REFRESH-DU-VENDEUR-424242'
+const EBAY_ACCESS = 'v^1.1#i^1#EBAY-ACCESS-DU-VENDEUR-131313'
+const CLIENT_SECRET = 'PRD-secret-application-ebay-777777'
+const VERIFICATION_TOKEN = 'verification_token_de_test_0123456789_abcdef'
+const CLAUDE_CB = 'https://claude.ai/api/mcp/auth_callback'
+
+let dir: string
+let http: Server
+let base: string
+let remote: RemoteApp
+let fake: FakeEbay
+let refreshRevoked = false
+const signingKeys = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+
+function b64url(buf: Buffer): string {
+  return buf.toString('base64url')
+}
+
+async function form(path: string, body: Record<string, string>, extra: RequestInit = {}): Promise<Response> {
+  return localFetch(`${base}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams(body).toString(),
+    redirect: 'manual',
+    ...extra
+  })
+}
+
+interface Registered {
+  client_id: string
+  client_secret?: string
+}
+
+async function register(): Promise<Registered> {
+  const res = await localFetch(`${base}/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ client_name: 'Claude', redirect_uris: [CLAUDE_CB] })
+  })
+  expect(res.status).toBe(201)
+  return (await res.json()) as Registered
+}
+
+/** Parcours complet de connexion ; renvoie les jetons émis pour « Claude ». */
+async function connect(client: Registered, ebayCode = 'ebay-code-ok'): Promise<{ access_token: string; refresh_token: string }> {
+  const verifier = b64url(randomBytes(32))
+  const challenge = b64url(createHash('sha256').update(verifier).digest())
+  const auth = new URL(`${base}/authorize`)
+  auth.search = new URLSearchParams({
+    response_type: 'code',
+    client_id: client.client_id,
+    redirect_uri: CLAUDE_CB,
+    code_challenge: challenge,
+    code_challenge_method: 'S256',
+    state: 'etat-claude',
+    scope: 'annonces',
+    resource: `${base}/mcp`
+  }).toString()
+  const page = await localFetch(auth.href, { redirect: 'manual' })
+  expect(page.status).toBe(200)
+  expect(page.headers.get('x-frame-options')).toBe('DENY')
+  const html = await page.text()
+  expect(html).toContain('Continuer vers eBay')
+  const pending = /name="pending" value="([^"]+)"/.exec(html)?.[1] ?? ''
+  const csrf = /name="csrf" value="([^"]+)"/.exec(html)?.[1] ?? ''
+
+  const toEbay = await form('/consent', { pending, csrf, decision: 'allow' })
+  expect(toEbay.status).toBe(302)
+  const ebayUrl = new URL(toEbay.headers.get('location') ?? '')
+  expect(ebayUrl.hostname).toBe('auth.ebay.com')
+  const ebayState = ebayUrl.searchParams.get('state') ?? ''
+
+  // Le même formulaire ne peut pas être rejoué.
+  expect((await form('/consent', { pending, csrf, decision: 'allow' })).status).toBe(400)
+
+  const back = await localFetch(`${base}/ebay/callback?code=${ebayCode}&state=${encodeURIComponent(ebayState)}`, { redirect: 'manual' })
+  expect(back.status).toBe(302)
+  const toClaude = new URL(back.headers.get('location') ?? '')
+  expect(`${toClaude.origin}${toClaude.pathname}`).toBe(CLAUDE_CB)
+  expect(toClaude.searchParams.get('state')).toBe('etat-claude')
+  const code = toClaude.searchParams.get('code') ?? ''
+  expect(code).not.toBe('')
+
+  const params = {
+    grant_type: 'authorization_code',
+    code,
+    code_verifier: verifier,
+    redirect_uri: CLAUDE_CB,
+    client_id: client.client_id,
+    client_secret: client.client_secret ?? '',
+    resource: `${base}/mcp`
+  }
+  const token = await form('/token', params)
+  expect(token.status).toBe(200)
+  const tokens = (await token.json()) as { access_token: string; refresh_token: string; expires_in: number }
+  expect(tokens.expires_in).toBe(3600)
+  // Code à usage unique.
+  expect((await form('/token', params)).status).toBe(400)
+  return tokens
+}
+
+async function mcpClient(accessToken: string): Promise<Client> {
+  const client = new Client({ name: 'test-claude', version: '1' })
+  const transport = new StreamableHTTPClientTransport(new URL(`${base}/mcp`), {
+    requestInit: { headers: { Authorization: `Bearer ${accessToken}` } },
+    fetch: localFetch
+  })
+  await client.connect(transport)
+  return client
+}
+
+beforeAll(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'ebay-mcp-remote-'))
+  fake = new FakeEbay()
+  fake.on('POST', '/identity/v1/oauth2/token', (req) => {
+    const p = new URLSearchParams(req.body)
+    const grant = p.get('grant_type')
+    if (grant === 'authorization_code') {
+      if (p.get('code') !== 'ebay-code-ok') return { status: 400, body: { error: 'invalid_grant', error_description: 'code invalide' } }
+      return { body: { access_token: EBAY_ACCESS, expires_in: 7200, refresh_token: EBAY_REFRESH, refresh_token_expires_in: 47_304_000 } }
+    }
+    if (grant === 'refresh_token') {
+      if (refreshRevoked) return { status: 400, body: { error: 'invalid_grant', error_description: 'révoqué' } }
+      return { body: { access_token: EBAY_ACCESS, expires_in: 7200 } }
+    }
+    return { body: { access_token: 'v^1.1#i^1#APP-TOKEN-0000000', expires_in: 7200 } }
+  })
+  fake.on('GET', '/commerce/identity/v1/user/', { body: { userId: 'ebay-user-1', username: 'vendeur_test' } })
+  fake.trading('GetMyeBaySelling', () => ({
+    text: tradingOk(
+      'GetMyeBaySelling',
+      '<ActiveList><ItemArray><Item><ItemID>110000000001</ItemID><SKU>TR-1</SKU><Title>Coque iPhone 12 noire</Title><Quantity>4</Quantity><QuantityAvailable>4</QuantityAvailable><SellingStatus><CurrentPrice currencyID="EUR">9.90</CurrentPrice></SellingStatus></Item></ItemArray><PaginationResult><TotalNumberOfPages>1</TotalNumberOfPages><TotalNumberOfEntries>1</TotalNumberOfEntries></PaginationResult></ActiveList>'
+    )
+  }))
+  const pem = signingKeys.publicKey.export({ type: 'spki', format: 'pem' }).toString().replace(/\n/g, '')
+  fake.on('GET', '/commerce/notification/v1/public_key/cle-1', { body: { key: pem, algorithm: 'ECDSA', digest: 'SHA1' } })
+
+  http = createServer()
+  await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve))
+  base = `http://127.0.0.1:${(http.address() as AddressInfo).port}`
+
+  const loaded: LoadedConfig = {
+    app: { clientId: 'client-id', clientSecret: CLIENT_SECRET, ruName: 'ru-name-serveur' },
+    missing: [],
+    configFilePath: join(dir, 'config.json'),
+    server: {
+      environment: 'production',
+      marketplaceId: 'EBAY_FR',
+      siteId: '71',
+      currency: 'EUR',
+      contentLanguage: 'fr-FR',
+      defaults: { fulfillmentPolicyId: 'POLITIQUE-DU-PROPRIETAIRE' },
+      callsPerMinute: 600,
+      maxListingsPerCall: 500,
+      previewLiveCount: 10,
+      dataDir: dir
+    }
+  }
+  const settings = loadRemoteSettings({ PUBLIC_URL: base, EBAY_VERIFICATION_TOKEN: VERIFICATION_TOKEN, SUPPORT_EMAIL: 'support@example.com' })
+  remote = createRemoteApp({
+    settings,
+    loaded,
+    tokenStore: new FileTokenStore(dir, new MemoryKeyProvider()),
+    fetchImpl: fake.fetch,
+    waitMs: 5_000,
+    log: () => undefined
+  })
+  http.on('request', remote.app)
+})
+
+afterAll(async () => {
+  remote.close()
+  await new Promise<void>((resolve) => http.close(() => resolve()))
+  await rm(dir, { recursive: true, force: true })
+})
+
+describe('connecteur en ligne', () => {
+  it('annonce sa configuration OAuth et refuse les appels sans jeton', async () => {
+    const meta = (await (await localFetch(`${base}/.well-known/oauth-protected-resource/mcp`)).json()) as Record<string, unknown>
+    expect(meta.resource).toBe(`${base}/mcp`)
+    expect(meta.authorization_servers).toEqual([`${base}/`])
+    const as = (await (await localFetch(`${base}/.well-known/oauth-authorization-server`)).json()) as Record<string, unknown>
+    expect(as.code_challenge_methods_supported).toEqual(['S256'])
+    expect(as.registration_endpoint).toBe(`${base}/register`)
+
+    const res = await localFetch(`${base}/mcp`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+    expect(res.status).toBe(401)
+    expect(res.headers.get('www-authenticate')).toContain(`resource_metadata="${base}/.well-known/oauth-protected-resource/mcp"`)
+  })
+
+  it("refuse l'enregistrement d'un client avec une adresse de retour étrangère", async () => {
+    const res = await localFetch(`${base}/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ client_name: 'Pirate', redirect_uris: ['https://pirate.example/cb'] })
+    })
+    expect(res.status).toBe(400)
+    expect(((await res.json()) as { error: string }).error).toBe('invalid_client_metadata')
+  })
+
+  it('refus du vendeur sur la page de consentement → access_denied renvoyé à Claude', async () => {
+    const client = await register()
+    const auth = new URL(`${base}/authorize`)
+    auth.search = new URLSearchParams({
+      response_type: 'code',
+      client_id: client.client_id,
+      redirect_uri: CLAUDE_CB,
+      code_challenge: b64url(createHash('sha256').update('x'.repeat(43)).digest()),
+      code_challenge_method: 'S256',
+      state: 's1'
+    }).toString()
+    const html = await (await localFetch(auth.href)).text()
+    const pending = /name="pending" value="([^"]+)"/.exec(html)?.[1] ?? ''
+    const csrf = /name="csrf" value="([^"]+)"/.exec(html)?.[1] ?? ''
+    expect((await form('/consent', { pending, csrf: 'mauvais', decision: 'allow' })).status).toBe(400)
+    const res = await form('/consent', { pending, csrf, decision: 'deny' })
+    const loc = new URL(res.headers.get('location') ?? '')
+    expect(loc.searchParams.get('error')).toBe('access_denied')
+    expect(loc.searchParams.get('state')).toBe('s1')
+  })
+
+  it('connexion complète, outils en HTTP, jetons jamais exposés, renouvellement avec rotation', async () => {
+    const client = await register()
+    const tokens = await connect(client)
+    const sellerId = sellerIdFor('production', 'ebay-user-1')
+
+    // Jetons eBay chiffrés sur disque ; jetons Claude seulement sous forme d'empreinte.
+    const enc = await readFile(join(sellerDir(dir, sellerId), 'tokens.enc'), 'utf-8')
+    expect(enc).not.toContain(EBAY_REFRESH)
+    const refreshFiles = await readdir(join(dir, 'oauth', 'refresh'))
+    expect(refreshFiles).toContain(`${createHash('sha256').update(tokens.refresh_token).digest('hex')}.json`)
+    for (const f of refreshFiles) expect(await readFile(join(dir, 'oauth', 'refresh', f), 'utf-8')).not.toContain(tokens.refresh_token)
+
+    const mcp = await mcpClient(tokens.access_token)
+    const list = await mcp.listTools()
+    expect(list.tools).toHaveLength(10)
+    expect(list.tools.every((t) => t.annotations?.title && (t.annotations.readOnlyHint === true || t.annotations.destructiveHint === true))).toBe(true)
+    const res = (await mcp.callTool({ name: 'chercher_annonces', arguments: { requete: 'iPhone' } })) as { content: Array<{ text: string }> }
+    const text = res.content[0]?.text ?? ''
+    expect(text).toContain('Coque iPhone 12 noire')
+    for (const secret of [EBAY_ACCESS, EBAY_REFRESH, CLIENT_SECRET, tokens.access_token]) expect(text).not.toContain(secret)
+    await mcp.close()
+
+    // Renouvellement : nouveau couple, l'ancien jeton de renouvellement ne sert plus.
+    const refreshParams = {
+      grant_type: 'refresh_token',
+      refresh_token: tokens.refresh_token,
+      client_id: client.client_id,
+      client_secret: client.client_secret ?? ''
+    }
+    const renewed = await form('/token', refreshParams)
+    expect(renewed.status).toBe(200)
+    const next = (await renewed.json()) as { access_token: string; refresh_token: string }
+    expect(next.refresh_token).not.toBe(tokens.refresh_token)
+    const replay = await form('/token', refreshParams)
+    expect(replay.status).toBe(400)
+    expect(((await replay.json()) as { error: string }).error).toBe('invalid_grant')
+
+    // Un autre client ne peut pas utiliser ce jeton de renouvellement.
+    const other = await register()
+    const stolen = await form('/token', { ...refreshParams, refresh_token: next.refresh_token, client_id: other.client_id, client_secret: other.client_secret ?? '' })
+    expect(stolen.status).toBe(400)
+  })
+
+  it('les politiques par défaut du propriétaire ne s’appliquent pas aux autres vendeurs, photos locales refusées', async () => {
+    const sellerId = sellerIdFor('production', 'ebay-user-1')
+    const tenant = await remote.tenants.get(sellerId)
+    expect(tenant.deps.config.defaults).toEqual({})
+    expect(() => classifyPicture('/etc/passwd')).toThrow(/URL https/)
+    expect(() => classifyPicture('https://exemple.fr/photo.jpg')).not.toThrow()
+  })
+
+  it('connexion eBay révoquée → message de reconnexion, accès Claude coupé', async () => {
+    const client = await register()
+    const tokens = await connect(client)
+    const sellerId = sellerIdFor('production', 'ebay-user-1')
+    await remote.tenants.release(sellerId)
+    refreshRevoked = true
+    try {
+      const mcp = await mcpClient(tokens.access_token)
+      const res = (await mcp.callTool({ name: 'chercher_annonces', arguments: { requete: 'iPhone' } })) as { content: Array<{ text: string }>; isError?: boolean }
+      expect(res.isError).toBe(true)
+      expect(res.content[0]?.text).toContain(RECONNECT_MESSAGE)
+      await mcp.close()
+      const after = await localFetch(`${base}/mcp`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tokens.access_token}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+      })
+      expect(after.status).toBe(401)
+      const refresh = await form('/token', {
+        grant_type: 'refresh_token',
+        refresh_token: tokens.refresh_token,
+        client_id: client.client_id,
+        client_secret: client.client_secret ?? ''
+      })
+      expect(refresh.status).toBe(400)
+    } finally {
+      refreshRevoked = false
+    }
+  })
+
+  it('notifications eBay de suppression de compte : défi, signature, effacement', async () => {
+    const endpoint = `${base}${ACCOUNT_DELETION_PATH}`
+    const challenge = (await (await localFetch(`${endpoint}?challenge_code=abc123`)).json()) as { challengeResponse: string }
+    expect(challenge.challengeResponse).toBe(challengeResponse('abc123', VERIFICATION_TOKEN, endpoint))
+    expect(challenge.challengeResponse).toBe(createHash('sha256').update(`abc123${VERIFICATION_TOKEN}${endpoint}`).digest('hex'))
+
+    await connect(await register())
+    const sellerId = sellerIdFor('production', 'ebay-user-1')
+    expect(existsSync(sellerDir(dir, sellerId))).toBe(true)
+
+    const body = JSON.stringify({
+      metadata: { topic: 'MARKETPLACE_ACCOUNT_DELETION', schemaVersion: '1.0', deprecated: false },
+      notification: { notificationId: 'n-1', eventDate: '2026-12-09T10:00:00Z', publishDate: '2026-12-09T10:00:01Z', publishAttemptCount: 1, data: { username: 'vendeur_test', userId: 'ebay-user-1', eiasToken: 'eias' } }
+    })
+    const header = (signature: Buffer) =>
+      Buffer.from(JSON.stringify({ alg: 'ecdsa', kid: 'cle-1', signature: signature.toString('base64'), digest: 'SHA1' })).toString('base64')
+
+    const forged = await localFetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-EBAY-SIGNATURE': header(sign('sha1', Buffer.from('autre chose'), signingKeys.privateKey)) },
+      body
+    })
+    expect(forged.status).toBe(412)
+    expect(existsSync(sellerDir(dir, sellerId))).toBe(true)
+
+    const genuine = await localFetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-EBAY-SIGNATURE': header(sign('sha1', Buffer.from(body), signingKeys.privateKey)) },
+      body
+    })
+    expect(genuine.status).toBe(204)
+    expect(existsSync(sellerDir(dir, sellerId))).toBe(false)
+  })
+
+  it('pages publiques', async () => {
+    for (const path of ['/', '/documentation', '/confidentialite', '/conditions', '/support']) {
+      const res = await localFetch(`${base}${path}`)
+      expect(res.status).toBe(200)
+      expect(res.headers.get('content-security-policy')).toContain("frame-ancestors 'none'")
+    }
+    expect(await (await localFetch(`${base}/`)).text()).toContain(`${base}/mcp`)
+    expect((await localFetch(`${base}/healthz`)).status).toBe(200)
+  })
+})

@@ -75,7 +75,7 @@ const newListingSchema = z
     descriptionEtat: z.string().max(1000).optional().describe("Précisions sur l'état (objets non neufs)"),
     prix: z.number().positive(),
     quantite: z.number().int().min(1).default(1),
-    photos: z.array(z.string()).min(1).max(24).describe('URL https ou chemins locaux absolus (JPEG, PNG…), 24 maximum'),
+    photos: z.array(z.string()).min(1).max(24).describe('URL https (chemins de fichiers absolus acceptés seulement par le serveur local), 24 maximum'),
     caracteristiques: specificsSchema.default({}),
     politiques: policiesSchema.optional().describe('Identifiants de politiques (sinon valeurs par défaut configurées)'),
     lieuExpedition: z.string().optional().describe("Clé du lieu d'expédition (merchantLocationKey)"),

@@ -182,3 +182,22 @@ export async function fetchUsername(
     return null
   }
 }
+
+export interface EbayIdentity {
+  /** Identifiant eBay immuable du compte (ne change pas si le pseudo change). */
+  userId: string
+  username: string | null
+}
+
+/** Identité du compte qui vient de se connecter (obligatoire pour le serveur en ligne). */
+export async function fetchIdentity(fetchImpl: typeof fetch, env: EbayEnvironment, accessToken: string): Promise<EbayIdentity> {
+  const response = await fetchImpl(`${apizBaseUrl(env)}/commerce/identity/v1/user/`, {
+    headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+    signal: AbortSignal.timeout(20_000)
+  })
+  const data = (await response.json().catch(() => ({}))) as { userId?: string; username?: string }
+  if (!response.ok || !data.userId) {
+    throw new EbayApiError(`eBay n'a pas fourni l'identité du compte (HTTP ${response.status}).`, response.status)
+  }
+  return { userId: data.userId, username: data.username ?? null }
+}

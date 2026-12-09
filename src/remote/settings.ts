@@ -1,0 +1,102 @@
+/**
+ * Réglages du serveur en ligne (mode `serve-http`), lus UNIQUEMENT depuis les variables
+ * d'environnement de l'hébergeur. Aucun secret dans le code ; les messages ne citent que des noms
+ * de variables, jamais leurs valeurs.
+ */
+import { ConfigError } from '../errors.js'
+
+/** Adresses de retour OAuth acceptées par défaut : les applications Claude hébergées. */
+export const CLAUDE_CALLBACKS = ['https://claude.ai/api/mcp/auth_callback', 'https://claude.com/api/mcp/auth_callback']
+
+export interface RemoteSettings {
+  /** Adresse publique https du service, sans chemin (ex. https://annonces.exemple.fr). */
+  publicUrl: URL
+  /** Adresse du point MCP (publicUrl + /mcp) : c'est elle qu'on donne à Claude. */
+  mcpUrl: URL
+  port: number
+  host: string
+  /** Adresses de retour OAuth exactes acceptées à l'enregistrement d'un client (en plus du local). */
+  allowedRedirectUris: string[]
+  /** Accepter les adresses de retour locales (http://localhost:PORT/…) : Claude Code, MCP Inspector. */
+  allowLoopbackRedirects: boolean
+  /** Nom affiché sur les pages (consentement, accueil). */
+  serviceName: string
+  /** Éditeur du service (personne ou société) et contact support, affichés sur les pages légales. */
+  publisherName: string
+  supportEmail: string
+  /** Jeton de vérification des notifications eBay de suppression de compte (32 à 80 caractères). */
+  ebayVerificationToken: string | null
+  /** Durées de vie des jetons émis pour Claude. */
+  accessTokenTtlSeconds: number
+  refreshTokenTtlDays: number
+  /** Plafond d'appels eBay par vendeur et par jour (protège le quota commun de l'application). */
+  userDailyCallLimit: number
+}
+
+function intVar(env: NodeJS.ProcessEnv, name: string, fallback: number, min: number, max: number): number {
+  const raw = env[name]?.trim()
+  if (!raw) return fallback
+  const n = Number(raw)
+  if (!Number.isInteger(n) || n < min || n > max) throw new ConfigError(`${name} doit être un entier entre ${min} et ${max}.`)
+  return n
+}
+
+export function loadRemoteSettings(env: NodeJS.ProcessEnv = process.env): RemoteSettings {
+  const rawUrl = env.PUBLIC_URL?.trim()
+  if (!rawUrl) throw new ConfigError('PUBLIC_URL manquant : adresse publique https du service (ex. https://annonces.exemple.fr).')
+  let publicUrl: URL
+  try {
+    publicUrl = new URL(rawUrl)
+  } catch {
+    throw new ConfigError('PUBLIC_URL invalide : attendu une adresse comme https://annonces.exemple.fr')
+  }
+  const local = publicUrl.hostname === 'localhost' || publicUrl.hostname === '127.0.0.1'
+  if (publicUrl.protocol !== 'https:' && !local) throw new ConfigError('PUBLIC_URL doit commencer par https://')
+  if (publicUrl.pathname !== '/' || publicUrl.search || publicUrl.hash) {
+    throw new ConfigError('PUBLIC_URL ne doit contenir ni chemin, ni paramètres (ex. https://annonces.exemple.fr).')
+  }
+
+  const token = env.EBAY_VERIFICATION_TOKEN?.trim() || null
+  if (token && !/^[A-Za-z0-9_-]{32,80}$/.test(token)) {
+    throw new ConfigError('EBAY_VERIFICATION_TOKEN doit faire 32 à 80 caractères (lettres, chiffres, _ et -).')
+  }
+
+  const extra = (env.ALLOWED_REDIRECT_URIS ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+  for (const uri of extra) {
+    if (!/^https:\/\//.test(uri)) throw new ConfigError('ALLOWED_REDIRECT_URIS : chaque adresse doit commencer par https://')
+  }
+
+  return {
+    publicUrl,
+    mcpUrl: new URL('/mcp', publicUrl),
+    port: intVar(env, 'PORT', 8080, 1, 65535),
+    host: env.HOST?.trim() || '0.0.0.0',
+    allowedRedirectUris: [...CLAUDE_CALLBACKS, ...extra],
+    allowLoopbackRedirects: env.ALLOW_LOOPBACK_REDIRECTS?.trim() !== 'false',
+    serviceName: env.SERVICE_NAME?.trim() || 'Annonces eBay pour Claude',
+    publisherName: env.PUBLISHER_NAME?.trim() || '(éditeur à renseigner)',
+    supportEmail: env.SUPPORT_EMAIL?.trim() || '',
+    ebayVerificationToken: token,
+    accessTokenTtlSeconds: intVar(env, 'ACCESS_TOKEN_TTL_SECONDS', 3600, 300, 86_400),
+    refreshTokenTtlDays: intVar(env, 'REFRESH_TOKEN_TTL_DAYS', 60, 1, 365),
+    userDailyCallLimit: intVar(env, 'USER_DAILY_CALL_LIMIT', 1500, 50, 1_000_000)
+  }
+}
+
+/** Adresse de retour locale (Claude Code, MCP Inspector) : http://localhost ou 127.0.0.1, port libre. */
+export function isLoopbackRedirect(uri: string): boolean {
+  try {
+    const u = new URL(uri)
+    return u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1') && !u.username && !u.password
+  } catch {
+    return false
+  }
+}
+
+export function isAllowedRedirect(settings: RemoteSettings, uri: string): boolean {
+  if (settings.allowedRedirectUris.includes(uri)) return true
+  return settings.allowLoopbackRedirects && isLoopbackRedirect(uri)
+}

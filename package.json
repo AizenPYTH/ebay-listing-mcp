@@ -20,15 +20,18 @@
     "lint": "eslint .",
     "test": "vitest run",
     "start": "node dist/cli.js serve",
+    "start:http": "node dist/cli.js serve-http",
     "login": "node dist/cli.js login"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@napi-rs/keyring": "^2.1.2",
+    "express": "^5.3.0",
     "zod": "^3.25.76"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@types/express": "^5.0.6",
     "@types/node": "^22.20.7",
     "eslint": "^10.16.0",
     "globals": "^17.15.0",

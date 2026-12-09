@@ -6,6 +6,7 @@
  *   ebay-listing-mcp logout     → oublie la connexion
  *   ebay-listing-mcp status     → configuration et connexion (sans aucun secret)
  *   ebay-listing-mcp claude-config → bloc à copier dans claude_desktop_config.json
+ *   ebay-listing-mcp serve-http → connecteur en ligne (HTTP + OAuth, plusieurs vendeurs)
  */
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
@@ -152,8 +153,12 @@ async function main(): Promise<void> {
       return status()
     case 'claude-config':
       return claudeConfig()
+    case 'serve-http': {
+      const { serveHttp } = await import('./remote/serveHttp.js')
+      return serveHttp()
+    }
     default:
-      say(`Commande inconnue : ${command}. Commandes : serve (défaut), login, logout, status, claude-config.`)
+      say(`Commande inconnue : ${command}. Commandes : serve (défaut), login, logout, status, claude-config, serve-http.`)
       process.exitCode = 2
   }
 }

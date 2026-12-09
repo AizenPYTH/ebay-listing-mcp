@@ -21,6 +21,16 @@ export type PictureSource =
 
 const EBAY_HOSTS = /^(i\.ebayimg\.com|i\.ebayimg\.sandbox\.ebay\.com|[a-z0-9-]+\.ebayimg\.com)$/i
 
+/**
+ * Fichiers locaux autorisés comme photos ? Oui pour le serveur local (le PC du vendeur), NON pour
+ * le serveur en ligne : un chemin donnerait accès aux fichiers du serveur partagé.
+ */
+let localFilesAllowed = true
+
+export function setLocalPicturesAllowed(allowed: boolean): void {
+  localFilesAllowed = allowed
+}
+
 export function classifyPicture(input: string): PictureSource {
   const value = input.trim()
   if (!value) throw new UserInputError('Photo vide.')
@@ -34,7 +44,12 @@ export function classifyPicture(input: string): PictureSource {
     return EBAY_HOSTS.test(url.hostname) ? { kind: 'ebay', url: value } : { kind: 'url', url: value }
   }
   if (/^http:\/\//i.test(value)) {
-    throw new UserInputError(`Photo refusée (http non sécurisé) : ${value}. Utilise une URL https ou un fichier local.`)
+    throw new UserInputError(
+      `Photo refusée (http non sécurisé) : ${value}. Utilise une URL https${localFilesAllowed ? ' ou un fichier local' : ''}.`
+    )
+  }
+  if (!localFilesAllowed) {
+    throw new UserInputError(`Photo refusée : ${value}. Ce serveur en ligne n'accepte que des URL https publiques.`)
   }
   const path = /^file:\/\//i.test(value) ? fileURLToPath(value) : value
   if (!isAbsolute(path)) {
@@ -98,6 +113,7 @@ const UPLOAD_OPTIONS = `  <PictureSet>Supersize</PictureSet>
 
 /** Envoie un fichier local sur eBay Picture Services et renvoie l'URL i.ebayimg.com. */
 export async function uploadLocalPicture(ctx: EbayContext, path: string): Promise<string> {
+  if (!localFilesAllowed) throw new UserInputError("Ce serveur en ligne n'accepte que des URL https publiques pour les photos.")
   const file = await readLocalPicture(path)
   const name = pictureName(basename(path, extname(path)))
   const res = await tradingCall(ctx, 'UploadSiteHostedPictures', `  <PictureName>${escapeXml(name)}</PictureName>\n${UPLOAD_OPTIONS}`, {

@@ -19,6 +19,11 @@ export interface SessionOptions {
   limiter?: RateLimiter
   redactor?: Redactor
   now?: () => number
+  /**
+   * Serveur en ligne : message montré quand la connexion eBay manque ou a été révoquée (au lieu de
+   * « lance login »), et action à mener (révoquer l'accès Claude pour forcer une reconnexion).
+   */
+  loggedOut?: { message: string; onLoggedOut?: () => Promise<void> | void }
 }
 
 export class SellerSession implements EbayContext {
@@ -63,6 +68,17 @@ export class SellerSession implements EbayContext {
   }
 
   private async refreshUser(): Promise<string> {
+    try {
+      return await this.loadAndRefreshUser()
+    } catch (err) {
+      const loggedOut = this.options.loggedOut
+      if (!(err instanceof NotLoggedInError) || !loggedOut) throw err
+      await loggedOut.onLoggedOut?.()
+      throw new NotLoggedInError(loggedOut.message)
+    }
+  }
+
+  private async loadAndRefreshUser(): Promise<string> {
     const stored = await this.options.tokenStore.load(this.sellerId)
     if (!stored) {
       throw new NotLoggedInError('Aucun compte eBay connecté. Lance « npx ebay-listing-mcp login » dans un terminal.')

@@ -14,9 +14,9 @@ Claude**.
 
 | Élément | État | Commentaire |
 |---|---|---|
-| 9 outils (chercher, lire, catégories, politiques, quota, opération, créer, modifier, annuler) | ✅ prêt | Réutilisables tels quels côté distant. |
+| 10 outils (chercher, lire, catégorie, exigences, politiques, quota, opération, créer, modifier, annuler) | ✅ prêt | Réutilisables tels quels côté distant. |
 | Écritures en deux temps (aperçu + jeton de confirmation) | ✅ prêt | Exactement ce que demande l'annuaire (« humain dans la boucle »). |
-| Annotations des outils (`title`, `readOnlyHint`, `destructiveHint`) | ✅ prêt | Exigées par l'annuaire, déjà présentes sur les 9 outils. |
+| Annotations des outils (`title`, `readOnlyHint`, `destructiveHint`) | ✅ prêt | Exigées par l'annuaire, déjà présentes sur les 10 outils. |
 | Masquage des secrets dans les réponses et erreurs | ✅ prêt | À rendre « par utilisateur » (voir plus bas). |
 | Garde-fou frais d'insertion, plafond 500 annonces, quotas, sauvegardes, annulation | ✅ prêt | Inchangé. |
 | Dossier de données **par vendeur** (`sellers/<id>/…`) | ✅ prêt | La base du multi-utilisateurs existe déjà. |

@@ -9,7 +9,7 @@ import { QuotaService } from './core/quota.js'
 import { RateLimiter, realClock, type Clock } from './core/rateLimiter.js'
 import { redactor as sharedRedactor, type Redactor } from './core/redact.js'
 import { ConfigError } from './errors.js'
-import { SellerSession } from './ebay/session.js'
+import { SellerSession, type SessionOptions } from './ebay/session.js'
 import { defaultKeyProvider, FileTokenStore, sellerDir, type TokenStore } from './ebay/tokenStore.js'
 import { ActiveListingIndex } from './listings/activeIndex.js'
 import type { Deps } from './listings/deps.js'
@@ -23,6 +23,9 @@ export interface BuildOptions {
   redactor?: Redactor
   clock?: Clock
   waitMs?: number
+  loggedOut?: SessionOptions['loggedOut']
+  /** Plafond d'appels eBay par jour pour ce vendeur (serveur en ligne). */
+  dailyCallLimit?: number
 }
 
 export function buildDeps(loaded: LoadedConfig, options: BuildOptions = {}): Deps {
@@ -33,9 +36,9 @@ export function buildDeps(loaded: LoadedConfig, options: BuildOptions = {}): Dep
   const clock = options.clock ?? realClock
   const now = () => clock.now()
   const redactor = options.redactor ?? sharedRedactor
-  const limiter = new RateLimiter(server.callsPerMinute, clock)
+  const limiter = new RateLimiter(server.callsPerMinute, clock, options.dailyCallLimit ?? null)
   const tokenStore = options.tokenStore ?? new FileTokenStore(server.dataDir, defaultKeyProvider())
-  const ctx = new SellerSession({ app: loaded.app, server, tokenStore, sellerId, fetchImpl: options.fetchImpl, limiter, redactor, now })
+  const ctx = new SellerSession({ app: loaded.app, server, tokenStore, sellerId, fetchImpl: options.fetchImpl, limiter, redactor, now, loggedOut: options.loggedOut })
   return {
     ctx,
     config: server,

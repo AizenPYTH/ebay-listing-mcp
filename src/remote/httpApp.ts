@@ -1,0 +1,304 @@
+/**
+ * Application HTTP du connecteur en ligne :
+ *  - /mcp : point MCP (Streamable HTTP, sans session), protégé par jeton ;
+ *  - /authorize, /token, /register, /revoke, /.well-known/… : serveur OAuth pour Claude (SDK MCP) ;
+ *  - /consent, /ebay/callback : consentement puis connexion eBay du vendeur ;
+ *  - /ebay/account-deletion : notifications eBay de suppression de compte ;
+ *  - pages publiques : /, /documentation, /confidentialite, /conditions, /support ; /healthz.
+ * Les journaux ne contiennent ni paramètres d'URL (codes), ni en-têtes d'authentification.
+ */
+import express, { type NextFunction, type Request, type Response } from 'express'
+import { mcpAuthRouter, getOAuthProtectedResourceMetadataUrl } from '@modelcontextprotocol/sdk/server/auth/router.js'
+import { requireBearerAuth } from '@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js'
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
+import type { LoadedConfig } from '../config.js'
+import { redactor as sharedRedactor } from '../core/redact.js'
+import { errorMessage } from '../errors.js'
+import { buildConsentUrl, exchangeCode, fetchIdentity, requestAppToken } from '../ebay/oauth.js'
+import { setLocalPicturesAllowed } from '../ebay/pictures.js'
+import type { TokenStore } from '../ebay/tokenStore.js'
+import { createMcpServer } from '../server.js'
+import { challengeResponse, EbaySignatureVerifier, parseDeletionNotification } from './accountDeletion.js'
+import { EbayOAuthProvider, SCOPE, type PendingAuthorization } from './oauthProvider.js'
+import { consentPage, documentationPage, homePage, messagePage, privacyPage, supportPage, termsPage } from './pages.js'
+import type { RemoteSettings } from './settings.js'
+import { sellerIdFor, Tenants } from './tenants.js'
+
+export const ACCOUNT_DELETION_PATH = '/ebay/account-deletion'
+
+export interface RemoteAppOptions {
+  settings: RemoteSettings
+  /** Identifiants de l'application eBay + réglages serveur (place de marché, débit…). */
+  loaded: LoadedConfig
+  tokenStore: TokenStore
+  fetchImpl?: typeof fetch
+  now?: () => number
+  waitMs?: number
+  log?: (line: string) => void
+}
+
+export interface RemoteApp {
+  app: express.Express
+  provider: EbayOAuthProvider
+  tenants: Tenants
+  close(): void
+}
+
+export function createRemoteApp(options: RemoteAppOptions): RemoteApp {
+  const { settings, tokenStore } = options
+  if (!options.loaded.app) throw new Error('Identifiants de l’application eBay manquants (EBAY_CLIENT_ID, EBAY_CLIENT_SECRET, EBAY_RU_NAME).')
+  const app = options.loaded.app
+  const env = options.loaded.server.environment
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis)
+  const now = options.now ?? Date.now
+  const log = options.log ?? ((line: string) => console.error(line))
+  const safe = (text: string) => sharedRedactor.redact(text)
+  sharedRedactor.add(app.clientSecret)
+  // Serveur partagé : jamais de lecture de fichiers du serveur comme photos.
+  setLocalPicturesAllowed(false)
+  if (settings.ebayVerificationToken) sharedRedactor.add(settings.ebayVerificationToken)
+
+  // Réglages vendeur : AUCUNE valeur par défaut globale (politiques, lieu) ne doit s'appliquer à
+  // un autre vendeur que celui qui les a configurées.
+  const loaded: LoadedConfig = { ...options.loaded, server: { ...options.loaded.server, defaults: {} } }
+
+  const provider = new EbayOAuthProvider(
+    settings,
+    loaded.server.dataDir,
+    {
+      renderConsent: (res, pending) => sendHtml(res, 200, consentPage(settings, pending)),
+      hasEbayConnection: async (sellerId) => (await tokenStore.load(sellerId).catch(() => null)) !== null
+    },
+    now
+  )
+  const tenants = new Tenants(loaded, tokenStore, {
+    fetchImpl,
+    now: options.now,
+    waitMs: options.waitMs,
+    dailyCallLimit: settings.userDailyCallLimit,
+    onLoggedOut: async (sellerId) => {
+      await tokenStore.remove(sellerId)
+      await provider.revokeSeller(sellerId)
+    }
+  })
+
+  const server = express()
+  server.disable('x-powered-by')
+  server.set('trust proxy', 1)
+
+  // En-têtes de sécurité + journal minimal (chemin sans paramètres, jamais d'en-tête d'authentification).
+  server.use((req, res, next) => {
+    res.set({
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+      'X-Frame-Options': 'DENY',
+      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+    })
+    if (settings.publicUrl.protocol === 'https:') res.set('Strict-Transport-Security', 'max-age=31536000')
+    const start = Date.now()
+    res.on('finish', () => {
+      if (req.path !== '/healthz') log(`${req.method} ${req.path} ${res.statusCode} ${Date.now() - start}ms`)
+    })
+    next()
+  })
+
+  server.get('/healthz', (_req, res) => {
+    res.json({ status: 'ok' })
+  })
+  server.get('/', (_req, res) => sendHtml(res, 200, homePage(settings)))
+  server.get('/documentation', (_req, res) => sendHtml(res, 200, documentationPage(settings)))
+  server.get('/confidentialite', (_req, res) => sendHtml(res, 200, privacyPage(settings)))
+  server.get('/conditions', (_req, res) => sendHtml(res, 200, termsPage(settings)))
+  server.get('/support', (_req, res) => sendHtml(res, 200, supportPage(settings)))
+  server.get('/robots.txt', (_req, res) => {
+    res.type('text/plain').send('User-agent: *\nDisallow: /authorize\nDisallow: /consent\nDisallow: /ebay/\n')
+  })
+
+  // --- OAuth pour Claude (SDK MCP : métadonnées, DCR, PKCE, jetons, révocation) -----------------
+  server.use(
+    mcpAuthRouter({
+      provider,
+      issuerUrl: settings.publicUrl,
+      resourceServerUrl: settings.mcpUrl,
+      serviceDocumentationUrl: new URL('/documentation', settings.publicUrl),
+      scopesSupported: [SCOPE],
+      resourceName: settings.serviceName,
+      // Pas d'expiration du secret client : Claude garde son enregistrement ; les jetons, eux, tournent.
+      clientRegistrationOptions: { clientSecretExpirySeconds: 0 }
+    })
+  )
+
+  // --- Consentement puis connexion eBay -------------------------------------------------------
+  const redirectBack = (res: Response, pending: PendingAuthorization, params: Record<string, string>) => {
+    const target = new URL(pending.redirectUri)
+    for (const [k, v] of Object.entries(params)) target.searchParams.set(k, v)
+    if (pending.state !== undefined) target.searchParams.set('state', pending.state)
+    res.redirect(302, target.href)
+  }
+
+  server.post('/consent', express.urlencoded({ extended: false, limit: '4kb' }), (req, res) => {
+    const body = req.body as Record<string, unknown>
+    const pending = provider.takePending(String(body.pending ?? ''), String(body.csrf ?? ''))
+    if (!pending) {
+      sendHtml(res, 400, messagePage(settings, 'Demande expirée', 'Cette demande a expiré ou a déjà été utilisée. Recommence la connexion depuis Claude.'))
+      return
+    }
+    if (body.decision !== 'allow') {
+      provider.cancel(pending)
+      redirectBack(res, pending, { error: 'access_denied', error_description: 'Access denied by the seller' })
+      return
+    }
+    res.redirect(302, buildConsentUrl(env, app, provider.startEbayLogin(pending)))
+  })
+
+  server.get('/ebay/callback', async (req, res) => {
+    const pending = provider.takeEbayState(typeof req.query.state === 'string' ? req.query.state : null)
+    if (!pending) {
+      sendHtml(res, 400, messagePage(settings, 'Connexion expirée', 'Cette connexion a expiré ou a déjà été utilisée. Recommence depuis Claude.'))
+      return
+    }
+    const code = typeof req.query.code === 'string' ? req.query.code : ''
+    if (!code) {
+      redirectBack(res, pending, { error: 'access_denied', error_description: 'eBay sign-in declined or cancelled' })
+      return
+    }
+    try {
+      const tokens = await exchangeCode(fetchImpl, env, app, code)
+      if (!tokens.refreshToken) throw new Error('eBay n’a pas fourni de jeton de renouvellement.')
+      const identity = await fetchIdentity(fetchImpl, env, tokens.accessToken)
+      const sellerId = sellerIdFor(env, identity.userId)
+      await tokenStore.save(sellerId, {
+        environment: env,
+        refreshToken: tokens.refreshToken,
+        refreshTokenExpiresAt: tokens.refreshTokenExpiresAt,
+        scopes: tokens.scopes,
+        username: identity.username,
+        savedAt: new Date(now()).toISOString()
+      })
+      await tenants.saveProfile(sellerId, {
+        ebayUserId: identity.userId,
+        username: identity.username,
+        environment: env,
+        connectedAt: new Date(now()).toISOString()
+      })
+      await tenants.release(sellerId)
+      redirectBack(res, pending, { code: provider.issueCode(pending, sellerId) })
+    } catch (err) {
+      log(`[connexion eBay] échec : ${safe(errorMessage(err))}`)
+      redirectBack(res, pending, { error: 'server_error', error_description: 'eBay sign-in failed, please retry later' })
+    }
+  })
+
+  // --- Notifications eBay de suppression de compte ----------------------------------------------
+  let appToken: { value: string; expiresAt: number } | null = null
+  const verifier = new EbaySignatureVerifier(
+    fetchImpl,
+    env,
+    async () => {
+      if (appToken && appToken.expiresAt > now() + 60_000) return appToken.value
+      const t = await requestAppToken(fetchImpl, env, app)
+      sharedRedactor.add(t.accessToken)
+      appToken = { value: t.accessToken, expiresAt: t.expiresAt }
+      return t.accessToken
+    },
+    now
+  )
+  const deletionEndpoint = new URL(ACCOUNT_DELETION_PATH, settings.publicUrl).href
+
+  server.get(ACCOUNT_DELETION_PATH, (req, res) => {
+    const challenge = typeof req.query.challenge_code === 'string' ? req.query.challenge_code : ''
+    if (!settings.ebayVerificationToken || !challenge) {
+      res.status(400).json({ error: 'challenge_code manquant ou service non configuré' })
+      return
+    }
+    res.status(200).json({ challengeResponse: challengeResponse(challenge, settings.ebayVerificationToken, deletionEndpoint) })
+  })
+
+  server.post(ACCOUNT_DELETION_PATH, express.raw({ type: '*/*', limit: '64kb' }), async (req, res) => {
+    const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0)
+    try {
+      if (!(await verifier.verify(raw, req.get('x-ebay-signature')))) {
+        res.status(412).json({ error: 'signature invalide' })
+        return
+      }
+    } catch (err) {
+      log(`[suppression de compte] vérification impossible : ${safe(errorMessage(err))}`)
+      res.status(500).json({ error: 'vérification de signature indisponible' })
+      return
+    }
+    const notification = parseDeletionNotification(raw.toString('utf-8'))
+    if (!notification) {
+      res.status(204).end() // autre sujet : rien à faire
+      return
+    }
+    const sellerId = sellerIdFor(env, notification.userId)
+    await provider.revokeSeller(sellerId)
+    const existed = await tenants.deleteSeller(sellerId)
+    log(`[suppression de compte] notification traitée (${existed ? 'données effacées' : 'aucune donnée'})`)
+    res.status(204).end()
+  })
+
+  // --- Point MCP ------------------------------------------------------------------------------
+  const bearer = requireBearerAuth({
+    verifier: provider,
+    requiredScopes: [SCOPE],
+    resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(settings.mcpUrl),
+    expectedResource: settings.mcpUrl
+  })
+
+  server.post('/mcp', bearer, express.json({ limit: '5mb' }), async (req, res) => {
+    const sellerId = req.auth?.extra?.sellerId
+    if (typeof sellerId !== 'string') {
+      res.status(401).json({ error: 'invalid_token' })
+      return
+    }
+    try {
+      const tenant = await tenants.get(sellerId)
+      const { server: mcp } = createMcpServer(async () => tenant.deps, tenant.redactor)
+      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })
+      res.on('close', () => {
+        void transport.close()
+        void mcp.close()
+      })
+      await mcp.connect(transport)
+      await transport.handleRequest(req, res, req.body)
+    } catch (err) {
+      log(`[mcp] ${safe(errorMessage(err))}`)
+      if (!res.headersSent) {
+        res.status(500).json({ jsonrpc: '2.0', error: { code: -32603, message: 'Le serveur n’a pas pu traiter la demande. Réessaie dans un instant.' }, id: null })
+      }
+    }
+  })
+
+  const methodNotAllowed = (_req: Request, res: Response) => {
+    res.status(405).set('Allow', 'POST').json({ jsonrpc: '2.0', error: { code: -32000, message: 'Méthode non autorisée (utilise POST).' }, id: null })
+  }
+  server.get('/mcp', methodNotAllowed)
+  server.delete('/mcp', methodNotAllowed)
+
+  // Erreurs non prévues : message utile, jamais de pile ni de secret.
+  server.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    log(`[http] ${safe(errorMessage(err))}`)
+    if (!res.headersSent) res.status(500).json({ error: 'server_error', error_description: 'Erreur interne du service. Réessaie dans un instant.' })
+  })
+
+  // Entretien : libération mémoire des vendeurs inactifs, durée de conservation des sauvegardes.
+  const timers = [
+    setInterval(() => void tenants.evictIdle(), 10 * 60_000),
+    setInterval(() => void tenants.purgeOld().catch(() => 0), 6 * 3_600_000)
+  ]
+  for (const t of timers) t.unref()
+  void tenants.purgeOld().catch(() => 0)
+
+  return {
+    app: server,
+    provider,
+    tenants,
+    close: () => timers.forEach((t) => clearInterval(t))
+  }
+}
+
+function sendHtml(res: Response, status: number, html: string): void {
+  res.status(status).type('html').set('Cache-Control', 'no-store').send(html)
+}
+

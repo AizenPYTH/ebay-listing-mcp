@@ -1,4 +1,4 @@
-/** Serveur MCP (stdio) : 9 outils. stdout est réservé au protocole ; les journaux vont sur stderr. */
+/** Serveur MCP (stdio) : 10 outils. stdout est réservé au protocole ; les journaux vont sur stderr. */
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { buildDeps, type BuildOptions } from './app.js'
