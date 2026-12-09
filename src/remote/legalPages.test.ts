@@ -77,6 +77,16 @@ describe('mentions légales et conditions', () => {
     expect(legal.match(/class="todo"/g)?.length).toBe(1) // l'avertissement « Brouillon » seulement
   })
 
+  it('conditions : clause de responsabilité et droit applicable, plus rien « à compléter »', () => {
+    const terms = termsPage(loadRemoteSettings({ ...BASE, SUPPORT_EMAIL: 'farouqdib@gmail.com' }))
+    expect(terms).toContain('ListingFlow est fourni gratuitement, « en l’état »')
+    expect(terms).toContain('Ces conditions sont soumises au droit français.')
+    expect(terms).toContain('tribunaux français compétents')
+    expect(terms).toContain('mailto:farouqdib@gmail.com')
+    expect(terms).not.toContain('à faire rédiger ou valider')
+    expect(terms.match(/class="todo"/g)?.length).toBe(1) // l'avertissement « Brouillon » seulement
+  })
+
   it('PUBLISHER_ANONYMOUS : true ou false seulement', () => {
     expect(loadRemoteSettings({ ...BASE }).publisherAnonymous).toBe(false)
     expect(loadRemoteSettings({ ...BASE, PUBLISHER_ANONYMOUS: 'false' }).publisherAnonymous).toBe(false)

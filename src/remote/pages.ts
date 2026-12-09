@@ -197,7 +197,24 @@ et du respect des règles d’eBay.</li>
 <li>Des limites d’usage par vendeur protègent le quota d’appels partagé avec les autres utilisateurs.</li>
 <li>Tu peux arrêter à tout moment : déconnecte le connecteur dans Claude et, si tu le souhaites, demande la suppression de tes données.</li>
 <li>Service indépendant, non affilié à eBay Inc. ni à Anthropic. « eBay » est une marque d’eBay Inc.</li>
-<li>${todo('limitation de responsabilité, droit applicable et juridiction compétente à faire rédiger ou valider')}</li>
+</ul>
+<h2>Responsabilité</h2>
+<ul>
+<li>ListingFlow est fourni gratuitement, « en l’état ». L’éditeur fait de son mieux pour qu’il fonctionne correctement, sans garantir
+l’absence d’erreurs ou d’interruptions.</li>
+<li>Aucune modification n’est faite sur eBay sans ta confirmation d’un aperçu. Tu restes seul responsable du contenu et des prix de tes
+annonces, et de leur conformité aux règles d’eBay.</li>
+<li>Dans les limites permises par la loi, l’éditeur n’est pas responsable des dommages indirects liés à l’utilisation du service (par
+exemple une perte de ventes ou de chiffre d’affaires). Cette limite ne s’applique pas en cas de faute lourde ou intentionnelle, ni quand
+la loi interdit de limiter la responsabilité.</li>
+<li>ListingFlow dépend de services extérieurs (eBay, Claude, Vercel, Neon). L’éditeur n’est pas responsable de leurs pannes ni de leurs
+changements.</li>
+</ul>
+<h2>Droit applicable et litiges</h2>
+<ul>
+<li>Ces conditions sont soumises au droit français.</li>
+<li>En cas de désaccord, écris d’abord à ${contact(settings)} pour chercher une solution amiable.</li>
+<li>À défaut d’accord, le litige sera porté devant les tribunaux français compétents.</li>
 </ul>
 <p>Contact : ${contact(settings)}</p>`
   )

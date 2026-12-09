@@ -211,6 +211,9 @@ doit être finalisé et vérifié :
 
 ⚖️ Si le service devient payant un jour, il faudra mettre les conditions à jour **avant**.
 
+✅ Clause « Responsabilité » et « Droit applicable et litiges » ajoutée aux Conditions (texte validé par
+l'éditeur le 9 décembre 2026) ⚖️ à faire relire par un juriste avant l'ouverture à d'autres vendeurs.
+
 ---
 
 ## 8. Checklist eBay — contrat et nom/logo (à vérifier avant le lancement public)
