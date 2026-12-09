@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { legalNoticePage, termsPage } from './pages.js'
+import { legalNoticePage, privacyPage, termsPage } from './pages.js'
 import { loadRemoteSettings, looksLikePlaceholder } from './settings.js'
 
 const BASE = { PUBLIC_URL: 'https://listingflow.exemple.fr' }
@@ -49,5 +49,37 @@ describe('mentions légales et conditions', () => {
     expect(legal).not.toContain('numéro de téléphone à compléter')
     expect(legal).toContain('Directeur de la publication : Farouq Dib</li>')
     expect(termsPage(settings)).toContain('ListingFlow est gratuit.')
+  })
+
+  it('anonymat (LCEN) : adresse et téléphone jamais publiés, hébergeur affiché, aucun encadré « à compléter »', () => {
+    const settings = loadRemoteSettings({
+      ...BASE,
+      PUBLISHER_ANONYMOUS: 'true',
+      PUBLISHER_STATUS: 'Personne physique',
+      // Même renseignés par erreur, ils ne doivent jamais apparaître.
+      PUBLISHER_ADDRESS: '1 rue de l’Exemple, 00000 Ville',
+      PUBLISHER_PHONE: '+33 0 00 00 00 00'
+    })
+    expect(settings.publisherAnonymous).toBe(true)
+    const legal = legalNoticePage(settings)
+    const privacy = privacyPage(settings)
+    for (const html of [legal, privacy]) {
+      expect(html).not.toContain('rue de l’Exemple')
+      expect(html).not.toContain('00 00 00 00')
+      expect(html).not.toContain('adresse postale à compléter')
+    }
+    expect(legal).not.toContain('Téléphone :')
+    expect(legal).toContain('à titre non professionnel')
+    expect(legal).toContain('communiqués à l’hébergeur')
+    expect(legal).toContain('Vercel Inc., 440 N Barranca Avenue #4133, Covina, CA 91723, États-Unis')
+    expect(legal).toContain('Directeur de la publication : Farouq Dib</li>')
+    // Seul l'avertissement « Brouillon » reste encadré.
+    expect(legal.match(/class="todo"/g)?.length).toBe(1) // l'avertissement « Brouillon » seulement
+  })
+
+  it('PUBLISHER_ANONYMOUS : true ou false seulement', () => {
+    expect(loadRemoteSettings({ ...BASE }).publisherAnonymous).toBe(false)
+    expect(loadRemoteSettings({ ...BASE, PUBLISHER_ANONYMOUS: 'false' }).publisherAnonymous).toBe(false)
+    expect(() => loadRemoteSettings({ ...BASE, PUBLISHER_ANONYMOUS: 'oui' })).toThrow('PUBLISHER_ANONYMOUS doit valoir true ou false.')
   })
 })

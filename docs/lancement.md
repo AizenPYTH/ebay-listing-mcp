@@ -126,14 +126,28 @@ maintenant, et il faudrait changer le code et un réglage.
 
 ---
 
-## 5. Mentions légales — personne physique (sans SIRET)
+## 5. Mentions légales — personne physique, option « anonymat » (choisie le 9 décembre 2026)
 
-Tu rempliras toi-même les informations personnelles **directement dans Vercel** (Settings → Environment
-Variables), jamais dans le chat. Sécurité ajoutée : une valeur qui ressemble à un texte de remplacement
-(`[…]`, « à compléter », « TODO ») est ignorée et n'est **jamais** publiée ; la page affiche alors « à compléter ».
+Choix : **option B** de la loi LCEN. Un éditeur personne physique agissant **à titre non professionnel** peut
+ne publier que les coordonnées de l'hébergeur, à condition de lui avoir communiqué son identité.
 
-| Élément | Valeur à mettre | Où |
-|---|---|---|
+| Élément | État |
+|---|---|
+| Éditeur | Farouq Dib, personne physique (`PUBLISHER_STATUS`) ✅ |
+| Anonymat | `PUBLISHER_ANONYMOUS=true` ✅ : adresse et téléphone **jamais** publiés, même s'ils sont renseignés par erreur |
+| Identité communiquée à l'hébergeur | ✅ adresse de facturation présente dans le compte Vercel (vérifiée par toi) |
+| Contact | farouqdib@gmail.com (`SUPPORT_EMAIL`) ✅ |
+| Directeur de la publication | Farouq Dib ✅ |
+| Hébergeur | Vercel Inc., 440 N Barranca Avenue #4133, Covina, CA 91723, États-Unis ✅ (recopié de https://vercel.com/legal/privacy-notice) |
+| Base de données | Neon, région de Francfort, sans adresse (cité comme prestataire dans la politique de confidentialité) ⚖️ |
+
+⚖️ **À faire valider** : que ListingFlow (gratuit, sans revenu, édité par un particulier, mais destiné à des vendeurs)
+relève bien d'une édition « à titre non professionnel ». Si ce n'est pas le cas : passer `PUBLISHER_ANONYMOUS` à
+`false` et renseigner `PUBLISHER_ADDRESS` et `PUBLISHER_PHONE` dans Vercel (jamais dans le chat).
+
+Texte de loi : https://www.legifrance.gouv.fr/loda/article_lc/LEGIARTI000049568614
+
+---|---|---|
 | Éditeur | Farouq Dib, **personne physique** | nom déjà affiché ; `PUBLISHER_STATUS` = « Personne physique » ✅ |
 | Adresse du domicile | `[ADRESSE POSTALE]` | `PUBLISHER_ADDRESS` 👤 dans Vercel |
 | Téléphone | `[NUMÉRO DE TÉLÉPHONE]` | `PUBLISHER_PHONE` 👤 dans Vercel (réglage prévu dans le code ✅) |

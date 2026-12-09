@@ -249,6 +249,7 @@ Elle ne tourne que sur la **production** de chaque projet Vercel, jamais sur les
 | `PUBLISHER_ADDRESS` | avant ouverture | adresse postale (mentions légales). Une valeur qui ressemble à un texte de remplacement (`[…]`, « à compléter », « TODO ») est ignorée, jamais publiée | « à compléter » affiché |
 | `PUBLISHER_STATUS` | avant ouverture | statut : particulier, ou entreprise + SIRET | « à compléter » affiché |
 | `PUBLISHER_PHONE` | avant ouverture | téléphone de l'éditeur (mentions légales d'une personne physique) | « à compléter » affiché |
+| `PUBLISHER_ANONYMOUS` | non | `true` : éditeur personne physique **non professionnel** qui garde l'anonymat (LCEN). Adresse et téléphone ne sont **jamais** publiés ; la page affiche l'hébergeur et la mention légale d'anonymat (identité communiquée à l'hébergeur) | `false` |
 | `USER_DAILY_CALL_LIMIT` | non | appels eBay max par vendeur et par jour | `1000` |
 | `GLOBAL_TRADING_DAILY_LIMIT` | non | appels Trading max par jour, tous vendeurs | `4500` |
 | `MAX_LISTINGS_PER_OPERATION` | non | annonces max par opération (lots limités) | `100` |

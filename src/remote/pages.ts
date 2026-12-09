@@ -23,6 +23,12 @@ h1{font-size:1.6rem}h2{font-size:1.2rem;margin-top:2rem}a{color:#0654ba}
 nav a{margin-right:14px}footer{margin-top:48px;font-size:.85rem;color:#6e6e73}code{background:#f5f5f7;padding:1px 5px;border-radius:4px}
 .todo{background:#fff8d6;border:1px solid #e6c200;border-radius:6px;padding:2px 6px}`
 
+/**
+ * Hébergeur du service, recopié de la politique de confidentialité officielle de Vercel
+ * (https://vercel.com/legal/privacy-notice, en vigueur le 1er juin 2026). À revérifier si Vercel déménage.
+ */
+const HOST_NAME_ADDRESS = 'Vercel Inc., 440 N Barranca Avenue #4133, Covina, CA 91723, États-Unis'
+
 /** Information juridique manquante ou à faire valider : affichée en évidence, jamais inventée. */
 function todo(text: string): string {
   return `<span class="todo">${escapeHtml(text)}</span>`
@@ -139,7 +145,9 @@ export function privacyPage(settings: RemoteSettings): string {
     `<h1>Politique de confidentialité</h1>
 ${DRAFT}
 <h2>Responsable du traitement</h2>
-<p>${escapeHtml(settings.publisherName)} — ${settings.publisherAddress ? escapeHtml(settings.publisherAddress) : todo('adresse postale à compléter')} — contact : ${contact(settings)}</p>
+<p>${escapeHtml(settings.publisherName)}${
+      settings.publisherAnonymous ? '' : ` — ${settings.publisherAddress ? escapeHtml(settings.publisherAddress) : todo('adresse postale à compléter')}`
+    } — contact : ${contact(settings)}</p>
 <h2>Données traitées</h2>
 <ul>
 <li><strong>Identité eBay</strong> : identifiant de compte et pseudo, pour rattacher l’accès au bon vendeur.</li>
@@ -196,6 +204,19 @@ et du respect des règles d’eBay.</li>
 }
 
 export function legalNoticePage(settings: RemoteSettings): string {
+  const status = settings.publisherStatus ? escapeHtml(settings.publisherStatus) : todo('particulier ou entreprise (et numéro SIRET le cas échéant) à compléter')
+  // Anonymat (éditeur personne physique non professionnel) : ni adresse ni téléphone, même s'ils sont renseignés.
+  const identity = settings.publisherAnonymous
+    ? ''
+    : `<li>Adresse : ${settings.publisherAddress ? escapeHtml(settings.publisherAddress) : todo('adresse postale à compléter')}</li>
+<li>Téléphone : ${settings.publisherPhone ? escapeHtml(settings.publisherPhone) : todo('numéro de téléphone à compléter')}</li>
+`
+  const anonymity = settings.publisherAnonymous
+    ? `<p>Conformément à la loi n° 2004-575 du 21 juin 2004 pour la confiance dans l’économie numérique (LCEN), l’éditeur, personne physique
+éditant ce service à titre non professionnel, ne publie ni son adresse ni son numéro de téléphone ; ses éléments d’identification ont été
+communiqués à l’hébergeur.</p>
+`
+    : ''
   return layout(
     settings,
     'Mentions légales',
@@ -204,16 +225,18 @@ ${DRAFT}
 <h2>Éditeur</h2>
 <ul>
 <li>Nom : ${escapeHtml(settings.publisherName)}</li>
-<li>Statut : ${settings.publisherStatus ? escapeHtml(settings.publisherStatus) : todo('particulier ou entreprise (et numéro SIRET le cas échéant) à compléter')}</li>
-<li>Adresse : ${settings.publisherAddress ? escapeHtml(settings.publisherAddress) : todo('adresse postale à compléter')}</li>
-<li>Téléphone : ${settings.publisherPhone ? escapeHtml(settings.publisherPhone) : todo('numéro de téléphone à compléter')}</li>
-<li>Contact : ${contact(settings)}</li>
+<li>Statut : ${status}</li>
+${identity}<li>Contact : ${contact(settings)}</li>
 <li>Directeur de la publication : ${escapeHtml(settings.publisherName)}</li>
 </ul>
-<h2>Hébergeur</h2>
-<p>Vercel Inc. ${todo('adresse et téléphone de l’hébergeur à recopier depuis la page légale officielle de Vercel')}</p>
+${anonymity}<h2>Hébergeur</h2>
+<p>${escapeHtml(HOST_NAME_ADDRESS)}.${settings.publisherAnonymous ? '' : ` ${todo('téléphone de l’hébergeur à recopier depuis la page légale officielle de Vercel')}`}</p>
 <h2>Base de données</h2>
-<p>Neon (PostgreSQL), région de Francfort. ${todo('raison sociale et adresse à recopier depuis la page légale officielle de Neon')}</p>`
+<p>Neon (PostgreSQL), région de Francfort (Allemagne).${
+      settings.publisherAnonymous
+        ? ' Voir la politique de confidentialité pour la liste des prestataires.'
+        : ` ${todo('raison sociale et adresse à recopier depuis la page légale officielle de Neon')}`
+    }</p>`
   )
 }
 

@@ -29,6 +29,11 @@ export interface RemoteSettings {
   publisherAddress: string | null
   publisherPhone: string | null
   publisherStatus: string | null
+  /**
+   * Éditeur personne physique non professionnel qui garde l'anonymat (LCEN) : adresse et téléphone jamais
+   * publiés, seules les coordonnées de l'hébergeur le sont (identité communiquée à l'hébergeur).
+   */
+  publisherAnonymous: boolean
   /** Variables des mentions légales ignorées car elles ressemblent à un texte de remplacement (ex. « [ADRESSE] »). */
   ignoredLegalVars: string[]
   /** Jeton de vérification des notifications eBay de suppression de compte (32 à 80 caractères). */
@@ -74,6 +79,13 @@ function legalVar(env: NodeJS.ProcessEnv, name: string, ignored: string[]): stri
     return null
   }
   return value
+}
+
+function boolVar(env: NodeJS.ProcessEnv, name: string): boolean {
+  const raw = env[name]?.trim().toLowerCase()
+  if (!raw || raw === 'false') return false
+  if (raw === 'true') return true
+  throw new ConfigError(`${name} doit valoir true ou false.`)
 }
 
 function intVar(env: NodeJS.ProcessEnv, name: string, fallback: number, min: number, max: number): number {
@@ -138,6 +150,7 @@ export function loadRemoteSettings(env: NodeJS.ProcessEnv = process.env): Remote
     publisherAddress: legalVar(env, 'PUBLISHER_ADDRESS', ignoredLegalVars),
     publisherPhone: legalVar(env, 'PUBLISHER_PHONE', ignoredLegalVars),
     publisherStatus: legalVar(env, 'PUBLISHER_STATUS', ignoredLegalVars),
+    publisherAnonymous: boolVar(env, 'PUBLISHER_ANONYMOUS'),
     ignoredLegalVars,
     ebayVerificationToken: token,
     accessTokenTtlSeconds: intVar(env, 'ACCESS_TOKEN_TTL_SECONDS', 3600, 300, 86_400),
