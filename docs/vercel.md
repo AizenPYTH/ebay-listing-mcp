@@ -22,8 +22,11 @@ données **Neon** à Francfort, d'abord en **test sandbox**, puis en production.
 | Point d'entrée Vercel (`api/index.js`), configuration (`vercel.json`), nettoyage quotidien | ✅ prêt |
 | Pages publiques ListingFlow (accueil, documentation, confidentialité, conditions, mentions légales, support) | ✅ prêtes, **avec des mentions juridiques à compléter** (section 8) |
 | Tests automatiques (faux eBay, base PostgreSQL en mémoire) | ✅ 100 % réussis |
-| Comptes Vercel / Neon, application eBay dédiée, déploiement | ⏳ **à faire par toi** (sections 2 à 6) |
-| Premier déploiement de test : vérifier le routage Vercel (section 4.4) | ⏳ à vérifier une fois en ligne |
+| Production en ligne : projet Vercel `listingflow` → **https://listingflow-lilac.vercel.app** (`listingflow.vercel.app` était déjà pris), base Neon Francfort | ✅ déployée le 9 décembre 2026 |
+| Application eBay : jeu de clés existant **« SELL »** (partagé avec tes autres outils), RuName dédié « ListingFlow » | ✅ réglée. Plafond Trading de ListingFlow abaissé à **2 500 / jour** (`GLOBAL_TRADING_DAILY_LIMIT`) car le quota est partagé |
+| Vérifications de la section 4.4 (dont le routage Vercel) | ✅ toutes réussies |
+| Notifications eBay de suppression de compte : le jeu « SELL » est en **exemption** | ⏳ à décider avant l'ouverture à d'autres vendeurs (section 5, étape 6) |
+| Test sandbox | ⏳ reporté (« on verra plus tard ») |
 | Validation juridique, soumission à l'annuaire Claude | ⏳ plus tard |
 
 ## 1. Comment ça marche (en une image)
