@@ -89,6 +89,12 @@ function assertBulkSize(name: string, n: number): void {
 /** Copie d'un article d'inventaire sans les champs en lecture seule (pour un PUT). */
 export function inventoryItemPayload(item: InventoryItem): InventoryItem {
   const { sku: _sku, groupIds: _g, inventoryItemGroupKeys: _k, ...rest } = item
+  const ship = rest.availability?.shipToLocationAvailability
+  if (ship && 'allocationByFormat' in ship) {
+    // Champ calculé par eBay, renvoyé en lecture seulement.
+    const { allocationByFormat: _a, ...shipRest } = ship
+    rest.availability = { ...rest.availability, shipToLocationAvailability: shipRest }
+  }
   return rest
 }
 

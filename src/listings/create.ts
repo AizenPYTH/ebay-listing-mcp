@@ -372,7 +372,9 @@ export async function executeCreation(
                 statut: 'non_publiee_frais',
                 offerId: offers.get(p.sku),
                 frais: fees.fees,
-                erreur: `Non publiée : eBay facturerait ${fees.total.toFixed(2)} ${fees.currency} de frais d'insertion. L'annonce reste en brouillon (non visible). Relance avec autoriserFrais: true pour la publier quand même.`
+                erreur:
+                  `Non publiée : eBay facturerait ${fees.total.toFixed(2)} ${fees.currency} de frais d'insertion. L'annonce reste en brouillon (non visible). ` +
+                  `Pour la publier quand même, relance creer_annonces pour cette annonce avec sku « ${p.sku} » et autoriserFrais: true.`
               })
             }
           }

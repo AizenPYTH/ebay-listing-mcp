@@ -8,6 +8,8 @@
  *   ebay-listing-mcp claude-config → bloc à copier dans claude_desktop_config.json
  */
 import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { stdin, stderr } from 'node:process'
 import { createInterface } from 'node:readline/promises'
 import { fileURLToPath } from 'node:url'
@@ -124,7 +126,19 @@ function claudeConfig(): void {
   say(`\nLes identifiants eBay restent dans ${loadConfig().configFilePath} (ou en variables d'environnement), pas dans ce fichier.`)
 }
 
+/** Charge le fichier .env du dossier du projet s'il existe (les variables déjà définies l'emportent). */
+function loadDotEnv(): void {
+  const file = join(dirname(fileURLToPath(import.meta.url)), '..', '.env')
+  if (!existsSync(file)) return
+  try {
+    process.loadEnvFile(file)
+  } catch (err) {
+    say(`Fichier .env illisible (${file}) : ${errorMessage(err)}`)
+  }
+}
+
 async function main(): Promise<void> {
+  loadDotEnv()
   const command = process.argv[2] ?? 'serve'
   switch (command) {
     case 'serve':

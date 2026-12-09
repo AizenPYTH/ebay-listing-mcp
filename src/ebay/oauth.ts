@@ -151,7 +151,8 @@ export function refreshUserToken(
     fetchImpl,
     env,
     app,
-    new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refreshToken, scope: USER_SCOPES.join(' ') })
+    // Sans « scope » : eBay reprend ceux du consentement d'origine (comme EBAY MANAGER, éprouvé en production).
+    new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refreshToken })
   )
 }
 

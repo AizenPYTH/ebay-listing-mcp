@@ -142,6 +142,9 @@ describe('Inventory', () => {
   it('retire les champs en lecture seule avant écriture', () => {
     expect(inventoryItemPayload({ sku: 'A', groupIds: ['g'], product: { title: 't' } })).toEqual({ product: { title: 't' } })
     expect(
+      inventoryItemPayload({ availability: { shipToLocationAvailability: { quantity: 2, allocationByFormat: { fixedPrice: 2 } } } })
+    ).toEqual({ availability: { shipToLocationAvailability: { quantity: 2 } } })
+    expect(
       offerUpdatePayload({ offerId: '1', sku: 'A', status: 'PUBLISHED', listing: { listingId: '9' }, marketplaceId: 'EBAY_FR', format: 'FIXED_PRICE', categoryId: '5' })
     ).toEqual({ categoryId: '5' })
   })
