@@ -221,6 +221,7 @@ export function createRemoteApp(options: RemoteAppOptions): RemoteApp {
         connectedAt: new Date(now()).toISOString()
       })
       await tenants.release(sellerId)
+      await tenants.touch(sellerId, true)
       redirectBack(res, pending, { code: await provider.issueCode(pending, sellerId) })
     } catch (err) {
       log(`[connexion eBay] échec : ${safe(errorMessage(err))}`)
@@ -298,6 +299,7 @@ export function createRemoteApp(options: RemoteAppOptions): RemoteApp {
       void tenants.evictIdle()
     }
     try {
+      await tenants.touch(sellerId).catch((err: unknown) => log(`[activité] ${safe(errorMessage(err))}`))
       const tenant = await tenants.get(sellerId)
       const { server: mcp } = createMcpServer(async () => tenant.deps, tenant.redactor)
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })
@@ -330,7 +332,7 @@ export function createRemoteApp(options: RemoteAppOptions): RemoteApp {
     try {
       const purged = await tenants.purgeOld()
       const usage = await tradingUsage(store, now())
-      log(`[nettoyage] anciens=${purged.anciens} expirés=${purged.expires} appelsTradingAujourdhui=${usage}/${settings.globalTradingDailyLimit}`)
+      log(`[nettoyage] anciens=${purged.anciens} expirés=${purged.expires} comptesInactifs=${purged.comptesInactifs} appelsTradingAujourdhui=${usage}/${settings.globalTradingDailyLimit}`)
       res.json({ status: 'ok', ...purged, appelsTradingAujourdhui: usage, plafondTrading: settings.globalTradingDailyLimit })
     } catch (err) {
       log(`[nettoyage] échec : ${safe(errorMessage(err))}`)

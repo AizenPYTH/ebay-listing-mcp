@@ -51,6 +51,8 @@ export interface SharedStore extends DocStore {
   purgeExpired(): Promise<number>
   /** Supprime les documents des espaces correspondant à `scopePattern` (expression POSIX) modifiés avant `before`. */
   purgeOlderThan(scopePattern: string, before: number): Promise<number>
+  /** Clés d'un espace dont le document n'a pas été modifié depuis `before` (les plus anciennes d'abord). */
+  keysOlderThan(scope: string, before: number, limit: number): Promise<string[]>
 }
 
 const SCOPE_RE = /^[A-Za-z0-9_-]+(\/[A-Za-z0-9_-]+)*$/
@@ -203,6 +205,15 @@ export class MemoryDocStore implements SharedStore {
     let n = 0
     for (const id of [...this.data.keys()]) if (!this.live(id)) n++
     return n
+  }
+
+  async keysOlderThan(scope: string, before: number, limit: number): Promise<string[]> {
+    const prefix = `${checkScope(scope)}\u0000`
+    return [...this.data.entries()]
+      .filter(([id, e]) => id.startsWith(prefix) && e.updatedAt < before && this.live(id))
+      .sort(([, a], [, b]) => a.updatedAt - b.updatedAt)
+      .slice(0, limit)
+      .map(([id]) => id.slice(prefix.length))
   }
 
   async purgeOlderThan(scopePattern: string, before: number): Promise<number> {
@@ -435,6 +446,14 @@ export class PgDocStore implements SharedStore {
   async purgeExpired(): Promise<number> {
     const rows = await this.sql.query('DELETE FROM lf_kv WHERE expires_at IS NOT NULL AND expires_at <= $1::timestamptz RETURNING key', [this.iso()])
     return rows.length
+  }
+
+  async keysOlderThan(scope: string, before: number, limit: number): Promise<string[]> {
+    const rows = await this.sql.query<{ key: string }>(
+      'SELECT key FROM lf_kv WHERE scope = $1 AND updated_at < $2::timestamptz ORDER BY updated_at LIMIT $3',
+      [checkScope(scope), new Date(before).toISOString(), Math.max(0, Math.floor(limit))]
+    )
+    return rows.map((r) => r.key)
   }
 
   async purgeOlderThan(scopePattern: string, before: number): Promise<number> {

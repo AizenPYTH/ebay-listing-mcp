@@ -159,8 +159,8 @@ Il ne dépose aucun cookie.</p>
 <ul><li>Sauvegardes et journal des opérations : 30 jours.</li>
 <li>Jetons de confirmation : 10 minutes ; codes de connexion : 5 minutes ; jetons d’accès Claude : 1 heure ; jetons de renouvellement Claude : 60 jours.</li>
 <li>Compteurs d’usage : 2 jours.</li>
-<li>Jetons eBay et profil : jusqu’à ta demande de suppression, la révocation de l’accès chez eBay ou la suppression de ton compte eBay.
-${todo('durée maximale en cas d’inactivité à décider')}</li>
+<li>Jetons eBay, profil et date de dernière utilisation : jusqu’à ta demande de suppression, la révocation de l’accès chez eBay,
+la suppression de ton compte eBay, ou au plus tard <strong>12 mois sans utilisation</strong> du service (effacement automatique de toutes tes données).</li>
 <li>Journaux techniques de l’hébergeur : durée limitée fixée par son offre. ${todo('durée à préciser')}</li></ul>
 <h2>Hébergement et destinataires</h2>
 <p>Hébergement du service : Vercel (fonctions exécutées dans la région de Francfort). Base de données : Neon (PostgreSQL, région de Francfort).

@@ -17,6 +17,10 @@ export const RECONNECT_MESSAGE =
 
 const IDLE_MS = 30 * 60_000
 const RETENTION_MS = 30 * 86_400_000
+/** Compte inactif depuis 12 mois : connexion eBay et toutes ses données effacées. */
+export const INACTIVE_RETENTION_MS = 365 * 86_400_000
+/** Une instance n'enregistre l'activité d'un vendeur qu'une fois par heure (économie de requêtes). */
+const TOUCH_EVERY_MS = 3_600_000
 
 /** Identifiant interne d'un vendeur : empreinte de son identifiant eBay immuable (pas de donnée brute dans les chemins). */
 export function sellerIdFor(environment: EbayEnvironment, ebayUserId: string): string {
@@ -46,6 +50,7 @@ export interface TenantOptions {
 
 export class Tenants {
   private readonly entries = new Map<string, { tenant: Promise<Tenant>; lastUsed: number }>()
+  private readonly touched = new Map<string, number>()
   private readonly now: () => number
 
   constructor(
@@ -103,6 +108,17 @@ export class Tenants {
     for (const [id, entry] of this.entries) if (entry.lastUsed < limit) await this.release(id)
   }
 
+  /**
+   * Note la dernière activité du vendeur (document `activity/<vendeur>`, sans autre donnée que la
+   * date) : sert à effacer les comptes inactifs depuis 12 mois.
+   */
+  async touch(sellerId: string, force = false): Promise<void> {
+    const last = this.touched.get(sellerId) ?? 0
+    if (!force && this.now() - last < TOUCH_EVERY_MS) return
+    this.touched.set(sellerId, this.now())
+    await this.store.put('activity', sellerId, { derniereActivite: new Date(this.now()).toISOString() }, { owner: sellerId })
+  }
+
   async saveProfile(sellerId: string, profile: SellerProfile): Promise<void> {
     await this.store.put(`sellers/${sellerId}`, 'profile', profile)
   }
@@ -114,6 +130,7 @@ export class Tenants {
   /** Efface TOUTES les données d'un vendeur (jetons, sauvegardes, opérations, profil, compteurs). */
   async deleteSeller(sellerId: string): Promise<boolean> {
     this.entries.delete(sellerId)
+    this.touched.delete(sellerId)
     const existed = (await this.tokenStore.load(sellerId).catch(() => null)) !== null || (await this.loadProfile(sellerId)) !== null
     await this.tokenStore.remove(sellerId)
     await this.store.deleteOwner(sellerId)
@@ -122,11 +139,17 @@ export class Tenants {
 
   /**
    * Entretien (tâche planifiée quotidienne) : sauvegardes et opérations de plus de 30 jours
-   * supprimées, documents expirés (jetons de confirmation, autorisations…) effacés.
+   * supprimées, documents expirés (jetons de confirmation, autorisations…) effacés, comptes
+   * inactifs depuis 12 mois entièrement effacés (connexion eBay, accès Claude, données).
    */
-  async purgeOld(): Promise<{ anciens: number; expires: number }> {
+  async purgeOld(): Promise<{ anciens: number; expires: number; comptesInactifs: number }> {
     const anciens = await this.store.purgeOlderThan('^sellers/[^/]+/(backups|operations)(/|$)', this.now() - RETENTION_MS)
     const expires = await this.store.purgeExpired()
-    return { anciens, expires }
+    let comptesInactifs = 0
+    for (const sellerId of await this.store.keysOlderThan('activity', this.now() - INACTIVE_RETENTION_MS, 500)) {
+      await this.deleteSeller(sellerId)
+      comptesInactifs++
+    }
+    return { anciens, expires, comptesInactifs }
   }
 }

@@ -109,6 +109,16 @@ function storeContract(name: string, make: () => SharedStore) {
       expect(await store.get('sellers/u5/backups', 'op-new')).toEqual({ o: 2 })
       expect(await store.purgeExpired()).toBeGreaterThanOrEqual(1) // h2 a expiré
     })
+
+    it('documents non modifiés depuis une date', async () => {
+      await store.put('activity', 'vieux', { a: 1 })
+      clock += 1000
+      const cut = clock
+      clock += 1000
+      await store.put('activity', 'recent', { a: 2 })
+      expect(await store.keysOlderThan('activity', cut, 10)).toEqual(['vieux'])
+      expect(await store.keysOlderThan('activity', clock + 1, 1)).toEqual(['vieux'])
+    })
   })
 }
 

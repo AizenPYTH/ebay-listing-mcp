@@ -416,4 +416,26 @@ describe('connecteur en ligne', () => {
     expect(body).toMatchObject({ status: 'ok', plafondTrading: 4500 })
     expect(typeof body.appelsTradingAujourdhui).toBe('number')
   })
+
+  it('compte inactif depuis 12 mois : tout est effacé par le nettoyage, les comptes actifs restent', async () => {
+    const client = await register()
+    await connect(client)
+    const sellerId = sellerIdFor('production', 'ebay-user-1')
+    const activity = await pg.sql.query('SELECT key FROM lf_kv WHERE scope = $1 AND key = $2', ['activity', sellerId])
+    expect(activity).toHaveLength(1)
+    const tokens = async () => Number((await pg.sql.query<{ n: number }>('SELECT count(*)::int AS n FROM lf_seller_tokens WHERE seller_id = $1', [sellerId]))[0]?.n)
+    const cron = async () =>
+      (await (await localFetch(`${base}/cron/nettoyage`, { headers: { Authorization: `Bearer ${CRON}` } })).json()) as { comptesInactifs: number }
+
+    // Activité récente : rien n'est effacé.
+    expect((await cron()).comptesInactifs).toBe(0)
+    expect(await tokens()).toBe(1)
+
+    // 13 mois sans utilisation : connexion eBay, accès Claude et données effacés.
+    await pg.sql.query(`UPDATE lf_kv SET updated_at = now() - interval '13 months' WHERE scope = 'activity' AND key = $1`, [sellerId])
+    expect((await cron()).comptesInactifs).toBe(1)
+    expect(await tokens()).toBe(0)
+    const left = await pg.sql.query<{ n: number }>('SELECT count(*)::int AS n FROM lf_kv WHERE seller_id = $1', [sellerId])
+    expect(Number(left[0]?.n)).toBe(0)
+  })
 })

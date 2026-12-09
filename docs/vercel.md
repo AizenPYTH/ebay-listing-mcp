@@ -121,8 +121,10 @@ Sur developer.ebay.com, dans la **nouvelle application dédiée** à ListingFlow
 2. **Framework Preset : Other.** Ne rien changer d'autre : `vercel.json` fournit les commandes
    (`npm ci`, `npm run build`), la région **Francfort (fra1)**, la durée maximale (300 s), la
    redirection de toutes les adresses vers le service et la tâche de nettoyage quotidienne.
-3. Settings → **Git → Production Branch : `connecteur-distant`** (la branche `main` reste la
-   version locale pour Claude Desktop).
+3. Settings → **Git** (ou **Environments → Production**) → branche de production :
+   **`connecteur-distant`** (la branche `main` reste la version locale pour Claude Desktop).
+   Le tout premier déploiement, fait automatiquement à partir de `main`, échoue ou n'affiche
+   rien : c'est normal, il sera remplacé.
 4. Settings → **Environment Variables** (environnement *Production*) — voir le tableau complet
    en section 7. Pour le test :
 
@@ -178,6 +180,12 @@ variable à corriger (jamais sa valeur) : corrige-la dans Vercel puis **Redeploy
    6. Dans Claude, **Déconnecter** puis **Se connecter** à nouveau : tout doit refonctionner.
 4. En cas de souci, note l'heure et l'identifiant d'opération (`op-…`), et regarde Vercel →
    projet → **Logs** (les journaux ne contiennent ni jetons, ni codes, ni secrets).
+5. Bon à savoir sur le **sandbox** eBay :
+   - le compte de test est **vide** au départ (aucune annonce) : commence donc par une création ;
+   - s'il n'a pas de **politiques** (livraison, retour, paiement), Claude le dira
+     (`lister_politiques`) : il faudra en créer une fois sur le site sandbox d'eBay ;
+   - le sandbox d'eBay est parfois incomplet ou instable pour eBay France : une erreur venant
+     d'eBay pendant ces essais n'est pas forcément un problème de ListingFlow. Note le message.
 
 ## 5. Mettre en ligne la PRODUCTION
 
@@ -210,6 +218,8 @@ secret, la tâche est refusée. Elle :
 
 - supprime les sauvegardes et journaux d'opérations de **plus de 30 jours** ;
 - efface les éléments expirés (jetons de confirmation, autorisations en cours, compteurs) ;
+- efface **entièrement** les comptes vendeurs **inactifs depuis 12 mois** (connexion eBay,
+  accès Claude, sauvegardes, opérations) ;
 - écrit dans les journaux le nombre d'appels Trading du jour (pour surveiller le quota).
 
 Elle ne tourne que sur la **production** de chaque projet Vercel, jamais sur les aperçus.
@@ -265,8 +275,8 @@ inventée : il faut les fournir ou les faire valider (juriste, CNIL, conditions 
 3. **Directeur de la publication** : Farouq Dib par défaut, à confirmer.
 4. **Hébergeur** : coordonnées complètes de Vercel Inc. et de Neon à recopier depuis leurs pages
    légales officielles (page « Mentions légales »).
-5. **RGPD** : base légale (exécution du service envisagée), durées de conservation (dont la durée
-   maximale pour un compte inactif), **transferts hors UE** (Vercel et Neon sont des sociétés
+5. **RGPD** : base légale (exécution du service envisagée), durées de conservation (décidées :
+   30 jours pour les sauvegardes, 12 mois maximum pour un compte inactif), **transferts hors UE** (Vercel et Neon sont des sociétés
    américaines : accords de traitement des données, clauses types / Data Privacy Framework),
    registre des traitements, procédure en cas de violation de données.
 6. **Conditions d'utilisation** : gratuité ou tarifs, limitation de responsabilité, droit
@@ -281,10 +291,10 @@ inventée : il faut les fournir ou les faire valider (juriste, CNIL, conditions 
 
 - Statut juridique et, si tu le souhaites, adresse postale à publier (ou décision de ne pas la publier).
 - Nom définitif du projet Vercel de test et son adresse.
-- Durée de conservation des jetons eBay d'un vendeur **inactif** (proposition : 12 mois).
-- Faut-il refuser les clients locaux (Claude Code, MCP Inspector) en production
-  (`ALLOW_LOOPBACK_REDIRECTS=false`) ?
 - Résultat des vérifications de la section 4.4 lors du premier déploiement de test.
+
+Décisions déjà prises : comptes inactifs effacés après **12 mois** ; clients locaux (Claude Code,
+MCP Inspector) **acceptés** (réglage par défaut, rien à faire).
 - Plus tard : un logo / icône pour l'annuaire Claude.
 
 ## 10. Dépannage
