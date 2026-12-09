@@ -535,8 +535,13 @@ export async function executeChanges(
         })
       }
     } catch (err) {
-      if (!(err instanceof LimitReached)) throw err
-      stopped = `eBay signale une limite d'appels atteinte : opération arrêtée proprement. ${err.message}`
+      if (err instanceof LimitReached) {
+        stopped = `eBay signale une limite d'appels atteinte : opération arrêtée proprement. ${err.message}`
+      } else {
+        // Erreur sur un appel groupé : les annonces du paquet non encore écrites sont en échec,
+        // on passe au paquet suivant.
+        for (const r of ready) if (!r.failed && r.applied.size < changedFields(r.plan).length) r.failed = errorMessage(err)
+      }
     }
 
     // 5. Sauvegarde de ce qui a été réellement écrit + résultats.
