@@ -1,0 +1,82 @@
+/**
+ * Photos à envoyer sur eBay, avec mémoire des envois déjà faits (une même photo n'est pas
+ * renvoyée deux fois, ce qui économise le quota UploadSiteHostedPictures).
+ */
+import { join } from 'node:path'
+import { stat } from 'node:fs/promises'
+import type { EbayContext } from '../ebay/context.js'
+import { classifyPicture, MAX_PICTURES, uploadExternalPicture, uploadLocalPicture } from '../ebay/pictures.js'
+import { readJson, withFileLock, writeJsonAtomic } from '../core/jsonFile.js'
+import { UserInputError } from '../errors.js'
+
+/** eBay garde 30 jours une photo non utilisée : on ne réutilise pas un envoi de plus de 25 jours. */
+const REUSE_MS = 25 * 24 * 3_600_000
+
+export class PictureStore {
+  private data: Record<string, { url: string; at: number }> | null = null
+  private readonly file: string
+
+  constructor(
+    dir: string,
+    private readonly now: () => number = Date.now
+  ) {
+    this.file = join(dir, 'pictures.json')
+  }
+
+  private async load(): Promise<Record<string, { url: string; at: number }>> {
+    this.data ??= (await readJson<Record<string, { url: string; at: number }>>(this.file).catch(() => null)) ?? {}
+    return this.data
+  }
+
+  private async key(input: string): Promise<string> {
+    const source = classifyPicture(input)
+    if (source.kind === 'file') {
+      const info = await stat(source.path).catch(() => null)
+      return `file:${source.path}:${info?.size ?? 0}:${info?.mtimeMs ?? 0}`
+    }
+    return `url:${input.trim()}`
+  }
+
+  /** Contrôle sans appel eBay (nombre, format des sources). */
+  static validate(pictures: string[]): string[] {
+    const errors: string[] = []
+    if (pictures.length === 0) errors.push('Au moins une photo est nécessaire.')
+    if (pictures.length > MAX_PICTURES) errors.push(`${MAX_PICTURES} photos maximum (reçu ${pictures.length}).`)
+    for (const p of pictures) {
+      try {
+        classifyPicture(p)
+      } catch (err) {
+        errors.push((err as Error).message)
+      }
+    }
+    return errors
+  }
+
+  /** Renvoie les URLs eBay de toutes les photos, en envoyant celles qui ne le sont pas encore. */
+  async resolve(ctx: EbayContext, pictures: string[]): Promise<{ urls: string[]; uploads: number }> {
+    const errors = PictureStore.validate(pictures)
+    if (errors.length) throw new UserInputError(errors.join(' '))
+    const data = await this.load()
+    const urls: string[] = []
+    let uploads = 0
+    for (const input of pictures) {
+      const source = classifyPicture(input)
+      if (source.kind === 'ebay') {
+        urls.push(source.url)
+        continue
+      }
+      const key = await this.key(input)
+      const known = data[key]
+      if (known && this.now() - known.at < REUSE_MS) {
+        urls.push(known.url)
+        continue
+      }
+      const url = source.kind === 'file' ? await uploadLocalPicture(ctx, source.path) : await uploadExternalPicture(ctx, source.url)
+      uploads++
+      data[key] = { url, at: this.now() }
+      await withFileLock(this.file, () => writeJsonAtomic(this.file, data))
+      urls.push(url)
+    }
+    return { urls, uploads }
+  }
+}

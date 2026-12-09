@@ -2,7 +2,7 @@
  * Sell Inventory API : articles d'inventaire, offres, publication, mises à jour groupées
  * (25 éléments maximum par appel groupé).
  */
-import { EbayApiError } from '../errors.js'
+import { EbayApiError, EbayRateLimitError } from '../errors.js'
 import type { EbayContext } from './context.js'
 import { restRequest } from './http.js'
 
@@ -148,13 +148,22 @@ export async function bulkPutInventoryItems(
   return data?.responses ?? []
 }
 
+/**
+ * Offres d'un SKU sur la marketplace. Un SKU inconnu de l'Inventory API (annonce créée hors
+ * Inventory API) fait répondre 400/404 à eBay : on renvoie alors une liste vide.
+ */
 export async function getOffersBySku(ctx: EbayContext, sku: string): Promise<Offer[]> {
-  const data = await restRequest<{ offers?: Offer[] }>(ctx, 'GET', '/sell/inventory/v1/offer', {
-    family: 'sell.inventory',
-    query: { sku, marketplace_id: ctx.marketplaceId },
-    notFoundAsNull: true
-  })
-  return data?.offers ?? []
+  try {
+    const data = await restRequest<{ offers?: Offer[] }>(ctx, 'GET', '/sell/inventory/v1/offer', {
+      family: 'sell.inventory',
+      query: { sku, marketplace_id: ctx.marketplaceId },
+      notFoundAsNull: true
+    })
+    return data?.offers ?? []
+  } catch (err) {
+    if (err instanceof EbayApiError && !(err instanceof EbayRateLimitError) && err.status === 400) return []
+    throw err
+  }
 }
 
 export async function updateOffer(ctx: EbayContext, offerId: string, offer: Offer): Promise<void> {
@@ -206,4 +215,37 @@ export async function bulkUpdatePriceQuantity(ctx: EbayContext, updates: PriceQu
     body: { requests }
   })
   return data?.responses ?? []
+}
+
+export interface ListingFee {
+  type: string
+  montant: number
+  devise: string
+}
+
+/**
+ * Frais d'insertion (et options payantes) que publierait eBay pour ces offres non publiées.
+ * eBay renvoie un total par marketplace pour l'ensemble des offres demandées.
+ */
+export async function getListingFees(ctx: EbayContext, offerIds: string[]): Promise<{ total: number; currency: string; fees: ListingFee[] }> {
+  if (!offerIds.length) return { total: 0, currency: ctx.currency, fees: [] }
+  const data = await restRequest<{
+    feeSummaries?: Array<{
+      marketplaceId?: string
+      fees?: Array<{ feeType?: string; amount?: { value?: string; currency?: string }; promotionalDiscount?: { value?: string } }>
+    }>
+  }>(ctx, 'POST', '/sell/inventory/v1/offer/get_listing_fees', {
+    family: 'sell.inventory',
+    body: { offers: offerIds.map((offerId) => ({ offerId })) }
+  })
+  const fees: ListingFee[] = []
+  for (const summary of data?.feeSummaries ?? []) {
+    for (const f of summary.fees ?? []) {
+      const net = Number(f.amount?.value ?? 0) - Number(f.promotionalDiscount?.value ?? 0)
+      if (Number.isFinite(net) && net > 0.0001) {
+        fees.push({ type: f.feeType ?? 'frais', montant: Math.round(net * 100) / 100, devise: f.amount?.currency ?? ctx.currency })
+      }
+    }
+  }
+  return { total: Math.round(fees.reduce((sum, f) => sum + f.montant, 0) * 100) / 100, currency: fees[0]?.devise ?? ctx.currency, fees }
 }
