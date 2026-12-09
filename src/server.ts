@@ -1,0 +1,54 @@
+/** Serveur MCP (stdio) : 9 outils. stdout est réservé au protocole ; les journaux vont sur stderr. */
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
+import { buildDeps, type BuildOptions } from './app.js'
+import { loadConfig } from './config.js'
+import { redactor as sharedRedactor } from './core/redact.js'
+import { errorMessage } from './errors.js'
+import type { Deps } from './listings/deps.js'
+import { registerReadTools } from './tools/readTools.js'
+import { ToolRegistrar } from './tools/registrar.js'
+import { registerWriteTools } from './tools/writeTools.js'
+
+export const SERVER_NAME = 'ebay-listing-mcp'
+export const SERVER_VERSION = '0.1.0'
+
+export const INSTRUCTIONS = `Serveur eBay du vendeur : création d'annonces et modification d'annonces en ligne, rien d'autre.
+- Toi (Claude) rédiges titres (80 caractères max), descriptions HTML et caractéristiques ; le serveur n'appelle aucune IA.
+- Avant de créer : suggerer_categorie puis exigences_categorie (caractéristiques obligatoires, états autorisés), lister_politiques si besoin.
+- Toute écriture se fait en deux temps : un premier appel renvoie un aperçu et un jetonConfirmation ; montre l'aperçu à l'utilisateur et
+  n'appelle avec confirm: true et ce jeton (mêmes arguments) qu'après son accord explicite.
+- Les opérations longues continuent en arrière-plan : suis-les avec etat_operation.
+- Chaque modification est sauvegardée et peut être annulée avec annuler_modification (operationId).`
+
+export function createMcpServer(getDeps: () => Promise<Deps>, redactor = sharedRedactor): { server: McpServer; tools: string[] } {
+  const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION }, { instructions: INSTRUCTIONS })
+  const registrar = new ToolRegistrar(server, getDeps, redactor)
+  registerReadTools(registrar)
+  registerWriteTools(registrar)
+  return { server, tools: registrar.names }
+}
+
+/** Dépendances créées au premier appel d'outil (le serveur démarre même si la config manque). */
+export function lazyDeps(options: BuildOptions = {}, env: NodeJS.ProcessEnv = process.env): () => Promise<Deps> {
+  let pending: Promise<Deps> | null = null
+  return () => {
+    pending ??= (async () => {
+      const deps = buildDeps(loadConfig(env), options)
+      const interrupted = await deps.operations.markInterrupted()
+      if (interrupted.length) console.error(`[ebay-listing-mcp] opérations interrompues lors du dernier arrêt : ${interrupted.join(', ')}`)
+      return deps
+    })().catch((err: unknown) => {
+      pending = null
+      throw err
+    })
+    return pending
+  }
+}
+
+export async function serve(): Promise<void> {
+  const { server } = createMcpServer(lazyDeps())
+  await server.connect(new StdioServerTransport())
+  console.error(`[ebay-listing-mcp] serveur MCP démarré (stdio).`)
+  process.on('unhandledRejection', (err) => console.error(`[ebay-listing-mcp] ${sharedRedactor.redact(errorMessage(err))}`))
+}
