@@ -58,7 +58,8 @@ EBAY_CLIENT_SECRET=...
 EBAY_RU_NAME=...
 ```
 
-Le fichier `.env` n'est jamais commité (il est dans `.gitignore`). Autre possibilité : un fichier `config.json` dans
+Le fichier `.env` n'est jamais commité (il est dans `.gitignore`). Un fichier `.env.local` (celui qu'écrit
+`neon init` avec `DATABASE_URL`) est lu aussi, avant `.env`, et n'est jamais commité non plus. Autre possibilité : un fichier `config.json` dans
 le dossier de données, `%APPDATA%\ebay-listing-mcp\config.json` sous Windows :
 
 ```json

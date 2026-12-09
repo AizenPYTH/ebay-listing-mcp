@@ -128,14 +128,19 @@ function claudeConfig(): void {
   say(`\nLes identifiants eBay restent dans ${dotEnv} ou ${loadConfig().configFilePath} (ou en variables d'environnement), jamais dans ce fichier.`)
 }
 
-/** Charge le fichier .env du dossier du projet s'il existe (les variables déjà définies l'emportent). */
+/**
+ * Charge les fichiers .env.local puis .env du dossier du projet s'ils existent. Une variable déjà définie
+ * l'emporte toujours : les vraies variables d'environnement, puis .env.local (écrit par `neon init`), puis .env.
+ */
 function loadDotEnv(): void {
-  const file = join(dirname(fileURLToPath(import.meta.url)), '..', '.env')
-  if (!existsSync(file)) return
-  try {
-    process.loadEnvFile(file)
-  } catch (err) {
-    say(`Fichier .env illisible (${file}) : ${errorMessage(err)}`)
+  for (const name of ['.env.local', '.env']) {
+    const file = join(dirname(fileURLToPath(import.meta.url)), '..', name)
+    if (!existsSync(file)) continue
+    try {
+      process.loadEnvFile(file)
+    } catch (err) {
+      say(`Fichier ${name} illisible (${file}) : ${errorMessage(err)}`)
+    }
   }
 }
 
