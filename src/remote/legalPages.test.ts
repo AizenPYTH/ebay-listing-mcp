@@ -73,8 +73,8 @@ describe('mentions légales et conditions', () => {
     expect(legal).toContain('communiqués à l’hébergeur')
     expect(legal).toContain('Vercel Inc., 440 N Barranca Avenue #4133, Covina, CA 91723, États-Unis')
     expect(legal).toContain('Directeur de la publication : Farouq Dib</li>')
-    // Seul l'avertissement « Brouillon » reste encadré.
-    expect(legal.match(/class="todo"/g)?.length).toBe(1) // l'avertissement « Brouillon » seulement
+    expect(legal).not.toContain('class="todo"')
+    expect(legal).not.toContain('Brouillon')
   })
 
   it('conditions : clause de responsabilité et droit applicable, plus rien « à compléter »', () => {
@@ -84,7 +84,16 @@ describe('mentions légales et conditions', () => {
     expect(terms).toContain('tribunaux français compétents')
     expect(terms).toContain('mailto:farouqdib@gmail.com')
     expect(terms).not.toContain('à faire rédiger ou valider')
-    expect(terms.match(/class="todo"/g)?.length).toBe(1) // l'avertissement « Brouillon » seulement
+    expect(terms).not.toContain('class="todo"')
+    expect(terms).not.toContain('Brouillon')
+  })
+
+  it('confidentialité (anonymat) : complète, sans encadré ni « Brouillon »', () => {
+    const privacy = privacyPage(loadRemoteSettings({ ...BASE, SUPPORT_EMAIL: 'farouqdib@gmail.com', PUBLISHER_ANONYMOUS: 'true' }))
+    expect(privacy).not.toContain('class="todo"')
+    expect(privacy).not.toContain('Brouillon')
+    expect(privacy).toContain('article 6.1.f du RGPD')
+    expect(privacy).toContain('Data Privacy Framework')
   })
 
   it('PUBLISHER_ANONYMOUS : true ou false seulement', () => {

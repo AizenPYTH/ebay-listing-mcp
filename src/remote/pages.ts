@@ -81,8 +81,6 @@ function contact(settings: RemoteSettings): string {
   return `<a href="mailto:${escapeHtml(settings.supportEmail)}">${escapeHtml(settings.supportEmail)}</a>`
 }
 
-const DRAFT = `<p class="todo">Brouillon : les passages surlignés sont à compléter ou à faire valider (juriste, CNIL, conditions eBay) avant l’ouverture publique.</p>`
-
 export function homePage(settings: RemoteSettings): string {
   return layout(
     settings,
@@ -143,7 +141,6 @@ export function privacyPage(settings: RemoteSettings): string {
     settings,
     'Politique de confidentialité',
     `<h1>Politique de confidentialité</h1>
-${DRAFT}
 <h2>Responsable du traitement</h2>
 <p>${escapeHtml(settings.publisherName)}${
       settings.publisherAnonymous ? '' : ` — ${settings.publisherAddress ? escapeHtml(settings.publisherAddress) : todo('adresse postale à compléter')}`
@@ -161,19 +158,22 @@ ${DRAFT}
 <p>Le service ne lit ni commandes, ni messages, ni paiements, ni données d’acheteurs. Il ne lit pas l’historique de tes conversations Claude.
 Il ne dépose aucun cookie.</p>
 <h2>Finalité et base légale</h2>
-<p>Exécuter les demandes que tu fais à Claude sur tes annonces eBay. Base légale envisagée : exécution du service que tu as demandé
-(article 6.1.b du RGPD). ${todo('base légale à valider')}</p>
+<ul><li>Exécuter les demandes que tu fais à Claude sur tes annonces eBay : exécution du service que tu as demandé (article 6.1.b du RGPD).</li>
+<li>Sécurité, journaux techniques, limites d’usage et traitement des notifications de suppression de compte envoyées par eBay : intérêt légitime
+à assurer la sécurité et le bon fonctionnement du service (article 6.1.f du RGPD).</li></ul>
 <h2>Durées de conservation</h2>
 <ul><li>Sauvegardes et journal des opérations : 30 jours.</li>
 <li>Jetons de confirmation : 10 minutes ; codes de connexion : 5 minutes ; jetons d’accès Claude : 1 heure ; jetons de renouvellement Claude : 60 jours.</li>
 <li>Compteurs d’usage : 2 jours.</li>
 <li>Jetons eBay, profil et date de dernière utilisation : jusqu’à ta demande de suppression, la révocation de l’accès chez eBay,
 la suppression de ton compte eBay, ou au plus tard <strong>12 mois sans utilisation</strong> du service (effacement automatique de toutes tes données).</li>
-<li>Journaux techniques de l’hébergeur : durée limitée fixée par son offre. ${todo('durée à préciser')}</li></ul>
+<li>Journaux d’exécution du service chez l’hébergeur (Vercel) : 1 jour. Vercel peut conserver ses propres journaux de sécurité selon sa politique de confidentialité.</li></ul>
 <h2>Hébergement et destinataires</h2>
 <p>Hébergement du service : Vercel (fonctions exécutées dans la région de Francfort). Base de données : Neon (PostgreSQL, région de Francfort).
 Appels d’API : eBay. Aucune vente ni partage de données à des fins publicitaires.</p>
-<p>${todo('Vercel et Neon sont des sociétés américaines : garanties encadrant un éventuel transfert hors Union européenne (accords de traitement, clauses types, Data Privacy Framework) à vérifier et à citer ici')}</p>
+<p>Les données sont hébergées à Francfort (Allemagne). Vercel et Neon sont des sociétés américaines : un accès depuis les États-Unis
+reste possible (assistance, maintenance). Ces transferts sont encadrés par leurs accords de traitement des données : certification au
+Data Privacy Framework UE–États-Unis et clauses contractuelles types de la Commission européenne.</p>
 <h2>Sécurité</h2>
 <p>Connexions chiffrées (HTTPS), jetons eBay chiffrés, données séparées par vendeur, confirmation obligatoire avant toute écriture sur eBay.</p>
 <h2>Tes droits</h2>
@@ -187,7 +187,6 @@ export function termsPage(settings: RemoteSettings): string {
     settings,
     'Conditions d’utilisation',
     `<h1>Conditions d’utilisation</h1>
-${DRAFT}
 <ul>
 <li>Service édité par ${escapeHtml(settings.publisherName)}, réservé aux vendeurs de la place de marché eBay France.</li>
 <li>ListingFlow est gratuit.</li>
@@ -238,7 +237,6 @@ communiqués à l’hébergeur.</p>
     settings,
     'Mentions légales',
     `<h1>Mentions légales</h1>
-${DRAFT}
 <h2>Éditeur</h2>
 <ul>
 <li>Nom : ${escapeHtml(settings.publisherName)}</li>
