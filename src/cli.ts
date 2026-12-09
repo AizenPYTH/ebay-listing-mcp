@@ -123,7 +123,8 @@ function claudeConfig(): void {
   }
   say('Ajoute ceci dans claude_desktop_config.json (Claude Desktop → Paramètres → Développeur → Modifier la config) :\n')
   process.stdout.write(`${JSON.stringify(snippet, null, 2)}\n`)
-  say(`\nLes identifiants eBay restent dans ${loadConfig().configFilePath} (ou en variables d'environnement), pas dans ce fichier.`)
+  const dotEnv = join(dirname(cli), '..', '.env')
+  say(`\nLes identifiants eBay restent dans ${dotEnv} ou ${loadConfig().configFilePath} (ou en variables d'environnement), jamais dans ce fichier.`)
 }
 
 /** Charge le fichier .env du dossier du projet s'il existe (les variables déjà définies l'emportent). */
