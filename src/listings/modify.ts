@@ -4,7 +4,7 @@
  */
 import { addCalls, type CallEstimate } from '../core/quota.js'
 import type { BackupEntry } from '../core/backups.js'
-import type { ItemResult, OperationHandle } from '../core/operations.js'
+import { packetPacer, TIME_STOP_MESSAGE, type ItemResult, type OperationHandle } from '../core/operations.js'
 import { EbayRateLimitError, errorMessage, UserInputError } from '../errors.js'
 import { mergeSpecifics, normKey, validateSpecifics, type SpecificsInput } from '../ebay/aspects.js'
 import {
@@ -380,13 +380,21 @@ export async function executeChanges(
   await op.record(items.map((i) => ({ annonce: i.label, statut: 'non_traitee' })))
 
   let stopped: string | null = null
+  let timeStopped = false
   let indexItems: ActiveListing[] | null = null
   const useIndex = items.filter((i) => !i.needsContent).length > INDEX_THRESHOLD
   const iso = () => new Date(deps.now()).toISOString()
 
+  const pacer = packetPacer(op, deps.now)
   for (let start = 0; start < items.length; start += PACKET_SIZE) {
     const packet = items.slice(start, start + PACKET_SIZE)
     if (stopped) break
+    if (!pacer.next()) {
+      // Service en ligne : plus assez de temps avant la limite de durée → arrêt propre, rien n'est entamé.
+      await op.record(items.slice(start).map((i) => ({ annonce: i.label, statut: 'non_traitee', detail: 'non commencée (durée maximale atteinte)' })))
+      timeStopped = true
+      break
+    }
     const ready: Ready[] = []
     const results: ItemResult[] = []
     try {
@@ -557,5 +565,6 @@ export async function executeChanges(
     await op.record(results)
   }
   if (stopped) op.stopOnLimit(stopped)
+  else if (timeStopped) op.stopOnTime(TIME_STOP_MESSAGE)
   syncCalls()
 }

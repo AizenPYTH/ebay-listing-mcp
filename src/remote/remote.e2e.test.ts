@@ -2,10 +2,10 @@
  * Connecteur en ligne, de bout en bout, contre un faux eBay : découverte OAuth, enregistrement
  * (DCR), consentement, retour eBay, PKCE, appels d'outils en HTTP, renouvellement avec rotation,
  * révocation, suppression de compte signée par « eBay ». Le seul réseau utilisé est 127.0.0.1.
+ * Base de données : PostgreSQL en mémoire (PGlite), mêmes requêtes que Neon.
  */
 import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto'
-import { existsSync } from 'node:fs'
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -15,12 +15,20 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import type { LoadedConfig } from '../config.js'
 import { classifyPicture } from '../ebay/pictures.js'
-import { FileTokenStore, MemoryKeyProvider, sellerDir } from '../ebay/tokenStore.js'
+import { MemoryKeyProvider } from '../ebay/tokenStore.js'
+import { PgDocStore } from '../storage/docStore.js'
+import { PgTokenStore } from '../storage/pgTokenStore.js'
 import { FakeEbay, tradingOk } from '../test/fakeEbay.js'
+import { memoryPostgres } from '../test/pglite.js'
 import { challengeResponse } from './accountDeletion.js'
 import { ACCOUNT_DELETION_PATH, createRemoteApp, type RemoteApp } from './httpApp.js'
 import { loadRemoteSettings } from './settings.js'
 import { RECONNECT_MESSAGE, sellerIdFor } from './tenants.js'
+
+async function readdirSafe(path: string): Promise<string[]> {
+  const { readdir } = await import('node:fs/promises')
+  return (await readdir(path)).filter((f) => f !== 'config.json')
+}
 
 // Le fetch réel est capturé avant que la configuration de test ne le bloque ; il ne sert qu'à 127.0.0.1.
 const realFetch = globalThis.fetch
@@ -35,8 +43,10 @@ const EBAY_ACCESS = 'v^1.1#i^1#EBAY-ACCESS-DU-VENDEUR-131313'
 const CLIENT_SECRET = 'PRD-secret-application-ebay-777777'
 const VERIFICATION_TOKEN = 'verification_token_de_test_0123456789_abcdef'
 const CLAUDE_CB = 'https://claude.ai/api/mcp/auth_callback'
+const CRON = 'secret-de-tache-planifiee-de-test'
 
 let dir: string
+let pg: Awaited<ReturnType<typeof memoryPostgres>>
 let http: Server
 let base: string
 let remote: RemoteApp
@@ -188,11 +198,13 @@ beforeAll(async () => {
       dataDir: dir
     }
   }
-  const settings = loadRemoteSettings({ PUBLIC_URL: base, EBAY_VERIFICATION_TOKEN: VERIFICATION_TOKEN, SUPPORT_EMAIL: 'support@example.com' })
+  const settings = loadRemoteSettings({ PUBLIC_URL: base, EBAY_VERIFICATION_TOKEN: VERIFICATION_TOKEN, CRON_SECRET: CRON })
+  pg = await memoryPostgres()
   remote = createRemoteApp({
     settings,
     loaded,
-    tokenStore: new FileTokenStore(dir, new MemoryKeyProvider()),
+    store: new PgDocStore(pg.sql),
+    tokenStore: new PgTokenStore(pg.sql, new MemoryKeyProvider()),
     fetchImpl: fake.fetch,
     waitMs: 5_000,
     log: () => undefined
@@ -203,6 +215,7 @@ beforeAll(async () => {
 afterAll(async () => {
   remote.close()
   await new Promise<void>((resolve) => http.close(() => resolve()))
+  await pg.close()
   await rm(dir, { recursive: true, force: true })
 })
 
@@ -256,12 +269,15 @@ describe('connecteur en ligne', () => {
     const tokens = await connect(client)
     const sellerId = sellerIdFor('production', 'ebay-user-1')
 
-    // Jetons eBay chiffrés sur disque ; jetons Claude seulement sous forme d'empreinte.
-    const enc = await readFile(join(sellerDir(dir, sellerId), 'tokens.enc'), 'utf-8')
+    // Jetons eBay chiffrés en base ; jetons Claude seulement sous forme d'empreinte ; rien sur le disque.
+    const enc = JSON.stringify(await pg.sql.query('SELECT * FROM lf_seller_tokens WHERE seller_id = $1', [sellerId]))
+    expect(enc).toContain('aes-256-gcm')
     expect(enc).not.toContain(EBAY_REFRESH)
-    const refreshFiles = await readdir(join(dir, 'oauth', 'refresh'))
-    expect(refreshFiles).toContain(`${createHash('sha256').update(tokens.refresh_token).digest('hex')}.json`)
-    for (const f of refreshFiles) expect(await readFile(join(dir, 'oauth', 'refresh', f), 'utf-8')).not.toContain(tokens.refresh_token)
+    const refreshKeys = (await pg.sql.query<{ key: string }>(`SELECT key FROM lf_kv WHERE scope = 'oauth/refresh'`)).map((r) => r.key)
+    expect(refreshKeys).toContain(createHash('sha256').update(tokens.refresh_token).digest('hex'))
+    const everything = JSON.stringify(await pg.sql.query('SELECT * FROM lf_kv'))
+    for (const secret of [tokens.refresh_token, tokens.access_token, EBAY_REFRESH, EBAY_ACCESS, CLIENT_SECRET]) expect(everything).not.toContain(secret)
+    expect(await readdirSafe(dir)).toEqual([])
 
     const mcp = await mcpClient(tokens.access_token)
     const list = await mcp.listTools()
@@ -340,7 +356,10 @@ describe('connecteur en ligne', () => {
 
     await connect(await register())
     const sellerId = sellerIdFor('production', 'ebay-user-1')
-    expect(existsSync(sellerDir(dir, sellerId))).toBe(true)
+    const stored = async () =>
+      Number((await pg.sql.query<{ n: number }>('SELECT count(*)::int AS n FROM lf_kv WHERE seller_id = $1', [sellerId]))[0]?.n) +
+      Number((await pg.sql.query<{ n: number }>('SELECT count(*)::int AS n FROM lf_seller_tokens WHERE seller_id = $1', [sellerId]))[0]?.n)
+    expect(await stored()).toBeGreaterThan(1)
 
     const body = JSON.stringify({
       metadata: { topic: 'MARKETPLACE_ACCOUNT_DELETION', schemaVersion: '1.0', deprecated: false },
@@ -355,7 +374,7 @@ describe('connecteur en ligne', () => {
       body
     })
     expect(forged.status).toBe(412)
-    expect(existsSync(sellerDir(dir, sellerId))).toBe(true)
+    expect(await stored()).toBeGreaterThan(1)
 
     const genuine = await localFetch(endpoint, {
       method: 'POST',
@@ -363,16 +382,38 @@ describe('connecteur en ligne', () => {
       body
     })
     expect(genuine.status).toBe(204)
-    expect(existsSync(sellerDir(dir, sellerId))).toBe(false)
+    expect(await stored()).toBe(0)
   })
 
-  it('pages publiques', async () => {
-    for (const path of ['/', '/documentation', '/confidentialite', '/conditions', '/support']) {
+  it('pages publiques : ListingFlow, éditeur, support, points juridiques signalés', async () => {
+    for (const path of ['/', '/documentation', '/confidentialite', '/conditions', '/mentions-legales', '/support']) {
       const res = await localFetch(`${base}${path}`)
       expect(res.status).toBe(200)
       expect(res.headers.get('content-security-policy')).toContain("frame-ancestors 'none'")
+      expect(res.headers.get('set-cookie')).toBeNull()
+      const html = await res.text()
+      expect(html).toContain('ListingFlow')
+      expect(html).toContain('Farouq Dib')
+      expect(html).toContain('mailto:FAROUQDIB@gmail.com')
     }
-    expect(await (await localFetch(`${base}/`)).text()).toContain(`${base}/mcp`)
+    const home = await (await localFetch(`${base}/`)).text()
+    expect(home).toContain(`${base}/mcp`)
+    expect(home).toContain('Assistant de gestion d’annonces pour vendeurs eBay')
+    // Informations juridiques absentes : signalées, jamais inventées.
+    const legal = await (await localFetch(`${base}/mentions-legales`)).text()
+    expect(legal).toContain('adresse postale à compléter')
+    expect(await (await localFetch(`${base}/confidentialite`)).text()).toContain('class="todo"')
     expect((await localFetch(`${base}/healthz`)).status).toBe(200)
+    expect(await (await localFetch(`${base}/healthz/complet`)).json()).toEqual({ status: 'ok', base: 'ok' })
+  })
+
+  it('tâche planifiée de nettoyage : protégée par CRON_SECRET', async () => {
+    expect((await localFetch(`${base}/cron/nettoyage`)).status).toBe(401)
+    expect((await localFetch(`${base}/cron/nettoyage`, { headers: { Authorization: 'Bearer mauvais-secret-de-test' } })).status).toBe(401)
+    const ok = await localFetch(`${base}/cron/nettoyage`, { headers: { Authorization: `Bearer ${CRON}` } })
+    expect(ok.status).toBe(200)
+    const body = (await ok.json()) as Record<string, unknown>
+    expect(body).toMatchObject({ status: 'ok', plafondTrading: 4500 })
+    expect(typeof body.appelsTradingAujourdhui).toBe('number')
   })
 })

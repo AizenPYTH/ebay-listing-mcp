@@ -106,7 +106,7 @@ export function defaultKeyProvider(env: NodeJS.ProcessEnv = process.env): KeyPro
   return fromEnv ? new EnvKeyProvider(fromEnv) : new KeyringKeyProvider()
 }
 
-interface EncryptedFile {
+export interface EncryptedFile {
   v: 1
   alg: 'aes-256-gcm'
   iv: string
@@ -114,15 +114,18 @@ interface EncryptedFile {
   data: string
 }
 
-export function encrypt(key: Buffer, plaintext: string): EncryptedFile {
+/** `aad` (facultatif) : donnée liée au chiffré (ex. identifiant du vendeur) — un chiffré copié sur un autre vendeur devient illisible. */
+export function encrypt(key: Buffer, plaintext: string, aad?: string): EncryptedFile {
   const iv = randomBytes(12)
   const cipher = createCipheriv('aes-256-gcm', key, iv)
+  if (aad !== undefined) cipher.setAAD(Buffer.from(aad, 'utf-8'))
   const data = Buffer.concat([cipher.update(plaintext, 'utf-8'), cipher.final()])
   return { v: 1, alg: 'aes-256-gcm', iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), data: data.toString('base64') }
 }
 
-export function decrypt(key: Buffer, file: EncryptedFile): string {
+export function decrypt(key: Buffer, file: EncryptedFile, aad?: string): string {
   const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(file.iv, 'base64'))
+  if (aad !== undefined) decipher.setAAD(Buffer.from(aad, 'utf-8'))
   decipher.setAuthTag(Buffer.from(file.tag, 'base64'))
   return Buffer.concat([decipher.update(Buffer.from(file.data, 'base64')), decipher.final()]).toString('utf-8')
 }

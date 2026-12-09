@@ -4,14 +4,17 @@
  *  - /authorize, /token, /register, /revoke, /.well-known/… : serveur OAuth pour Claude (SDK MCP) ;
  *  - /consent, /ebay/callback : consentement puis connexion eBay du vendeur ;
  *  - /ebay/account-deletion : notifications eBay de suppression de compte ;
- *  - pages publiques : /, /documentation, /confidentialite, /conditions, /support ; /healthz.
+ *  - pages publiques : /, /documentation, /confidentialite, /conditions, /mentions-legales, /support ;
+ *  - /healthz (sans base) et /healthz/complet (vérifie la base) ; /cron/nettoyage (tâche planifiée).
  * Les journaux ne contiennent ni paramètres d'URL (codes), ni en-têtes d'authentification.
+ * Aucun état n'est gardé sur le disque de l'instance : tout est dans la base partagée.
  */
 import express, { type NextFunction, type Request, type Response } from 'express'
 import { mcpAuthRouter, getOAuthProtectedResourceMetadataUrl } from '@modelcontextprotocol/sdk/server/auth/router.js'
 import { requireBearerAuth } from '@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import type { LoadedConfig } from '../config.js'
+import { tradingUsage } from '../core/callBudget.js'
 import { redactor as sharedRedactor } from '../core/redact.js'
 import { errorMessage } from '../errors.js'
 import { buildConsentUrl, exchangeCode, fetchIdentity, requestAppToken } from '../ebay/oauth.js'
@@ -20,9 +23,11 @@ import type { TokenStore } from '../ebay/tokenStore.js'
 import { createMcpServer } from '../server.js'
 import { challengeResponse, EbaySignatureVerifier, parseDeletionNotification } from './accountDeletion.js'
 import { EbayOAuthProvider, SCOPE, type PendingAuthorization } from './oauthProvider.js'
-import { consentPage, documentationPage, homePage, messagePage, privacyPage, supportPage, termsPage } from './pages.js'
+import { consentPage, documentationPage, homePage, legalNoticePage, messagePage, privacyPage, supportPage, termsPage } from './pages.js'
 import type { RemoteSettings } from './settings.js'
 import { sellerIdFor, Tenants } from './tenants.js'
+import type { SharedStore } from '../storage/docStore.js'
+import { safeEqual } from './oauthProvider.js'
 
 export const ACCOUNT_DELETION_PATH = '/ebay/account-deletion'
 
@@ -31,10 +36,16 @@ export interface RemoteAppOptions {
   /** Identifiants de l'application eBay + réglages serveur (place de marché, débit…). */
   loaded: LoadedConfig
   tokenStore: TokenStore
+  /** Base partagée (PostgreSQL) : OAuth, opérations, sauvegardes, confirmations, compteurs. */
+  store: SharedStore
   fetchImpl?: typeof fetch
   now?: () => number
   waitMs?: number
   log?: (line: string) => void
+  /** Garder l'instance active jusqu'à la fin d'une opération (Vercel : waitUntil). */
+  keepAlive?: (promise: Promise<unknown>) => void
+  /** Serveur permanent (Docker) : entretien périodique en interne. Vercel : tâche planifiée à la place. */
+  maintenanceTimers?: boolean
 }
 
 export interface RemoteApp {
@@ -45,7 +56,7 @@ export interface RemoteApp {
 }
 
 export function createRemoteApp(options: RemoteAppOptions): RemoteApp {
-  const { settings, tokenStore } = options
+  const { settings, tokenStore, store } = options
   if (!options.loaded.app) throw new Error('Identifiants de l’application eBay manquants (EBAY_CLIENT_ID, EBAY_CLIENT_SECRET, EBAY_RU_NAME).')
   const app = options.loaded.app
   const env = options.loaded.server.environment
@@ -60,11 +71,19 @@ export function createRemoteApp(options: RemoteAppOptions): RemoteApp {
 
   // Réglages vendeur : AUCUNE valeur par défaut globale (politiques, lieu) ne doit s'appliquer à
   // un autre vendeur que celui qui les a configurées.
-  const loaded: LoadedConfig = { ...options.loaded, server: { ...options.loaded.server, defaults: {} } }
+  // Lots limités : plafond d'annonces par opération propre au service en ligne.
+  const loaded: LoadedConfig = {
+    ...options.loaded,
+    server: {
+      ...options.loaded.server,
+      defaults: {},
+      maxListingsPerCall: Math.min(options.loaded.server.maxListingsPerCall, settings.maxListingsPerOperation)
+    }
+  }
 
   const provider = new EbayOAuthProvider(
     settings,
-    loaded.server.dataDir,
+    store,
     {
       renderConsent: (res, pending) => sendHtml(res, 200, consentPage(settings, pending)),
       hasEbayConnection: async (sellerId) => (await tokenStore.load(sellerId).catch(() => null)) !== null
@@ -74,8 +93,15 @@ export function createRemoteApp(options: RemoteAppOptions): RemoteApp {
   const tenants = new Tenants(loaded, tokenStore, {
     fetchImpl,
     now: options.now,
-    waitMs: options.waitMs,
-    dailyCallLimit: settings.userDailyCallLimit,
+    waitMs: options.waitMs ?? 40_000,
+    storage: {
+      store,
+      limits: { perSellerDaily: settings.userDailyCallLimit, tradingGlobalDaily: settings.globalTradingDailyLimit },
+      operationTimeBudgetMs: settings.operationTimeBudgetSeconds * 1000,
+      // Au-delà de la durée maximale de la fonction (+ marge), une opération « en_cours » est forcément coupée.
+      operationLeaseMs: (settings.functionMaxDurationSeconds + 60) * 1000,
+      keepAlive: options.keepAlive
+    },
     onLoggedOut: async (sellerId) => {
       await tokenStore.remove(sellerId)
       await provider.revokeSeller(sellerId)
@@ -106,11 +132,23 @@ export function createRemoteApp(options: RemoteAppOptions): RemoteApp {
   server.get('/healthz', (_req, res) => {
     res.json({ status: 'ok' })
   })
+  // Vérification complète (base joignable) : à utiliser après un déploiement, pas par un moniteur
+  // fréquent (la base Neon resterait éveillée inutilement).
+  server.get('/healthz/complet', async (_req, res) => {
+    try {
+      await store.get('health', 'ping')
+      res.set('Cache-Control', 'no-store').json({ status: 'ok', base: 'ok' })
+    } catch (err) {
+      log(`[healthz] base injoignable : ${safe(errorMessage(err))}`)
+      res.status(503).set('Cache-Control', 'no-store').json({ status: 'erreur', base: 'injoignable' })
+    }
+  })
   server.get('/', (_req, res) => sendHtml(res, 200, homePage(settings)))
   server.get('/documentation', (_req, res) => sendHtml(res, 200, documentationPage(settings)))
   server.get('/confidentialite', (_req, res) => sendHtml(res, 200, privacyPage(settings)))
   server.get('/conditions', (_req, res) => sendHtml(res, 200, termsPage(settings)))
   server.get('/support', (_req, res) => sendHtml(res, 200, supportPage(settings)))
+  server.get('/mentions-legales', (_req, res) => sendHtml(res, 200, legalNoticePage(settings)))
   server.get('/robots.txt', (_req, res) => {
     res.type('text/plain').send('User-agent: *\nDisallow: /authorize\nDisallow: /consent\nDisallow: /ebay/\n')
   })
@@ -137,23 +175,23 @@ export function createRemoteApp(options: RemoteAppOptions): RemoteApp {
     res.redirect(302, target.href)
   }
 
-  server.post('/consent', express.urlencoded({ extended: false, limit: '4kb' }), (req, res) => {
+  server.post('/consent', express.urlencoded({ extended: false, limit: '4kb' }), async (req, res) => {
     const body = req.body as Record<string, unknown>
-    const pending = provider.takePending(String(body.pending ?? ''), String(body.csrf ?? ''))
+    const pending = await provider.takePending(String(body.pending ?? ''), String(body.csrf ?? ''))
     if (!pending) {
       sendHtml(res, 400, messagePage(settings, 'Demande expirée', 'Cette demande a expiré ou a déjà été utilisée. Recommence la connexion depuis Claude.'))
       return
     }
     if (body.decision !== 'allow') {
-      provider.cancel(pending)
+      await provider.cancel(pending)
       redirectBack(res, pending, { error: 'access_denied', error_description: 'Access denied by the seller' })
       return
     }
-    res.redirect(302, buildConsentUrl(env, app, provider.startEbayLogin(pending)))
+    res.redirect(302, buildConsentUrl(env, app, await provider.startEbayLogin(pending)))
   })
 
   server.get('/ebay/callback', async (req, res) => {
-    const pending = provider.takeEbayState(typeof req.query.state === 'string' ? req.query.state : null)
+    const pending = await provider.takeEbayState(typeof req.query.state === 'string' ? req.query.state : null)
     if (!pending) {
       sendHtml(res, 400, messagePage(settings, 'Connexion expirée', 'Cette connexion a expiré ou a déjà été utilisée. Recommence depuis Claude.'))
       return
@@ -183,7 +221,7 @@ export function createRemoteApp(options: RemoteAppOptions): RemoteApp {
         connectedAt: new Date(now()).toISOString()
       })
       await tenants.release(sellerId)
-      redirectBack(res, pending, { code: provider.issueCode(pending, sellerId) })
+      redirectBack(res, pending, { code: await provider.issueCode(pending, sellerId) })
     } catch (err) {
       log(`[connexion eBay] échec : ${safe(errorMessage(err))}`)
       redirectBack(res, pending, { error: 'server_error', error_description: 'eBay sign-in failed, please retry later' })
@@ -247,11 +285,17 @@ export function createRemoteApp(options: RemoteAppOptions): RemoteApp {
     expectedResource: settings.mcpUrl
   })
 
-  server.post('/mcp', bearer, express.json({ limit: '5mb' }), async (req, res) => {
+  // Vercel refuse les requêtes de plus de 4,5 Mo : limite à 4 Mo (photos par adresse, jamais en fichier).
+  let lastEviction = 0
+  server.post('/mcp', bearer, express.json({ limit: '4mb' }), async (req, res) => {
     const sellerId = req.auth?.extra?.sellerId
     if (typeof sellerId !== 'string') {
       res.status(401).json({ error: 'invalid_token' })
       return
+    }
+    if (now() - lastEviction > 60_000) {
+      lastEviction = now()
+      void tenants.evictIdle()
     }
     try {
       const tenant = await tenants.get(sellerId)
@@ -271,6 +315,29 @@ export function createRemoteApp(options: RemoteAppOptions): RemoteApp {
     }
   })
 
+  // --- Tâche planifiée de nettoyage (Vercel Cron, une fois par jour) ----------------------------
+  server.get('/cron/nettoyage', async (req, res) => {
+    const expected = settings.cronSecret
+    const given = /^Bearer (.+)$/.exec(req.get('authorization') ?? '')?.[1] ?? ''
+    if (!expected) {
+      res.status(503).json({ error: 'CRON_SECRET non configuré' })
+      return
+    }
+    if (!safeEqual(given, expected)) {
+      res.status(401).json({ error: 'non autorisé' })
+      return
+    }
+    try {
+      const purged = await tenants.purgeOld()
+      const usage = await tradingUsage(store, now())
+      log(`[nettoyage] anciens=${purged.anciens} expirés=${purged.expires} appelsTradingAujourdhui=${usage}/${settings.globalTradingDailyLimit}`)
+      res.json({ status: 'ok', ...purged, appelsTradingAujourdhui: usage, plafondTrading: settings.globalTradingDailyLimit })
+    } catch (err) {
+      log(`[nettoyage] échec : ${safe(errorMessage(err))}`)
+      res.status(500).json({ error: 'nettoyage impossible, voir les journaux' })
+    }
+  })
+
   const methodNotAllowed = (_req: Request, res: Response) => {
     res.status(405).set('Allow', 'POST').json({ jsonrpc: '2.0', error: { code: -32000, message: 'Méthode non autorisée (utilise POST).' }, id: null })
   }
@@ -283,13 +350,11 @@ export function createRemoteApp(options: RemoteAppOptions): RemoteApp {
     if (!res.headersSent) res.status(500).json({ error: 'server_error', error_description: 'Erreur interne du service. Réessaie dans un instant.' })
   })
 
-  // Entretien : libération mémoire des vendeurs inactifs, durée de conservation des sauvegardes.
-  const timers = [
-    setInterval(() => void tenants.evictIdle(), 10 * 60_000),
-    setInterval(() => void tenants.purgeOld().catch(() => 0), 6 * 3_600_000)
-  ]
+  // Serveur permanent seulement : entretien périodique (sur Vercel, c'est la tâche planifiée).
+  const timers = options.maintenanceTimers
+    ? [setInterval(() => void tenants.evictIdle(), 10 * 60_000), setInterval(() => void tenants.purgeOld().catch(() => null), 6 * 3_600_000)]
+    : []
   for (const t of timers) t.unref()
-  void tenants.purgeOld().catch(() => 0)
 
   return {
     app: server,

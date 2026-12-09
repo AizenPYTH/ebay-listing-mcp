@@ -167,7 +167,7 @@ export function registerWriteTools(r: ToolRegistrar): void {
       }
     },
     async (deps, args) => {
-      deps.operations.assertIdle()
+      await deps.operations.assertIdle()
       if (args.annonces.length > deps.config.maxListingsPerCall) {
         throw new UserInputError(`${deps.config.maxListingsPerCall} annonces maximum par appel (réglage EBAY_MCP_MAX_LISTINGS_PER_CALL).`)
       }
@@ -209,11 +209,11 @@ export function registerWriteTools(r: ToolRegistrar): void {
         }
         if (!quota.ok) return { ...base, jetonConfirmation: null, refus: quotaRefusal(quota, listings.length) }
         const skus = listings.map((_, i) => check.prepared.find((p) => p.index === i)?.sku ?? '')
-        const token = deps.confirmations.issue('creer_annonces', callArgs, { skus })
+        const token = await deps.confirmations.issue('creer_annonces', callArgs, { skus })
         return { ...base, jetonConfirmation: token.token, expireLe: token.expiresAt, etapeSuivante: NEXT_STEP }
       }
 
-      const payload = deps.confirmations.consume<{ skus: string[] }>('creer_annonces', callArgs, args.jetonConfirmation)
+      const payload = await deps.confirmations.consume<{ skus: string[] }>('creer_annonces', callArgs, args.jetonConfirmation)
       const check = await checkNewListings(deps, listings, payload.skus)
       if (check.errors.length) {
         return { execute: false, message: "Rien n'a été créé : la situation a changé depuis l'aperçu.", erreurs: check.errors }
@@ -240,7 +240,7 @@ export function registerWriteTools(r: ToolRegistrar): void {
       }
     },
     async (deps, args) => {
-      deps.operations.assertIdle()
+      await deps.operations.assertIdle()
       const max = deps.config.maxListingsPerCall
       if (args.modifications.length > max) {
         throw new UserInputError(`${max} annonces maximum par appel : découpe la demande en plusieurs lots.`)
@@ -305,11 +305,11 @@ export function registerWriteTools(r: ToolRegistrar): void {
         }
         if (errors.length) return { ...base, jetonConfirmation: null, aFaire: 'Corrige ou retire les annonces en erreur puis refais un aperçu.' }
         if (!quota.ok) return { ...base, jetonConfirmation: null, refus: quotaRefusal(quota, requests.length) }
-        const token = deps.confirmations.issue('modifier_annonces', callArgs)
+        const token = await deps.confirmations.issue('modifier_annonces', callArgs)
         return { ...base, jetonConfirmation: token.token, expireLe: token.expiresAt, etapeSuivante: NEXT_STEP }
       }
 
-      deps.confirmations.consume('modifier_annonces', callArgs, args.jetonConfirmation)
+      await deps.confirmations.consume('modifier_annonces', callArgs, args.jetonConfirmation)
       if (errors.length) throw new UserInputError(`Demande invalide : ${errors.map((e) => `${e.annonce} : ${e.erreurs.join(' ')}`).join(' | ')}`)
       const known = new Map<string, 'inventory' | 'trading'>()
       for (const req of requests) {
@@ -345,7 +345,7 @@ export function registerWriteTools(r: ToolRegistrar): void {
       }
     },
     async (deps, args) => {
-      deps.operations.assertIdle()
+      await deps.operations.assertIdle()
       const { entries } = await loadUndoable(deps, args.operationId, args.annonces)
       const callArgs = args as unknown as Record<string, unknown>
       const undoRequests = entries.map(undoEstimateRequest)
@@ -383,11 +383,11 @@ export function registerWriteTools(r: ToolRegistrar): void {
           quota: quotaView(quota)
         }
         if (!quota.ok) return { ...base, jetonConfirmation: null, refus: quotaRefusal(quota, entries.length) }
-        const token = deps.confirmations.issue('annuler_modification', callArgs)
+        const token = await deps.confirmations.issue('annuler_modification', callArgs)
         return { ...base, jetonConfirmation: token.token, expireLe: token.expiresAt, etapeSuivante: NEXT_STEP }
       }
 
-      deps.confirmations.consume('annuler_modification', callArgs, args.jetonConfirmation)
+      await deps.confirmations.consume('annuler_modification', callArgs, args.jetonConfirmation)
       await checkQuotaOrRefuse(deps, estimate, entries.length)
       return runOperation(
         deps,

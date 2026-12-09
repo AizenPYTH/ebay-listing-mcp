@@ -212,16 +212,17 @@ Le dossier de données est `%APPDATA%\ebay-listing-mcp` sous Windows. Il se chan
 - `sellers/default/operations/` : suivi des opérations.
 - `cache/` : catégories, caractéristiques et états (24 h).
 
-## Connecteur en ligne (Claude sur le web) — en préparation
+## Connecteur en ligne ListingFlow (Claude sur le web) — en préparation
 
-Une version hébergée, utilisable dans Claude sur le web par plusieurs vendeurs (chacun avec son
-propre compte eBay), est en cours sur la branche `connecteur-distant` :
+**ListingFlow**, la version hébergée utilisable dans Claude sur le web par plusieurs vendeurs
+(chacun avec son propre compte eBay), est sur la branche `connecteur-distant` :
 
+- mise en ligne sur **Vercel + Neon**, pas à pas (sandbox puis production) : [`docs/vercel.md`](docs/vercel.md) ;
 - plan, architecture, risques et décisions : [`docs/connecteur-distant.md`](docs/connecteur-distant.md) ;
-- mise en ligne pas à pas : [`docs/deploiement.md`](docs/deploiement.md) ;
-- commande : `node dist/cli.js serve-http` (ou l'image `Dockerfile`).
+- variante serveur permanent (Docker) et soumission à l'annuaire : [`docs/deploiement.md`](docs/deploiement.md).
 
-En ligne, les photos doivent être des URL https : les chemins de fichiers sont refusés.
+En ligne, tout l'état est dans PostgreSQL (aucun fichier sur le serveur), les photos doivent être
+des URL https (les chemins de fichiers sont refusés), et le service est limité à eBay France.
 
 ## Développement
 

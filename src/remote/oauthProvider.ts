@@ -4,16 +4,15 @@
  * Claude (ou tout client MCP) s'enregistre (DCR), puis envoie le vendeur sur /authorize. Le vendeur
  * confirme sur NOTRE page, se connecte chez eBay, et revient sur /ebay/callback. Ses jetons eBay
  * restent ici, chiffrés ; Claude ne reçoit que des jetons émis par ce serveur :
- *  - jeton d'accès : 1 h, en mémoire seulement (après un redémarrage, Claude le renouvelle) ;
- *  - jeton de renouvellement : enregistré sous forme d'EMPREINTE SHA-256 (jamais en clair),
- *    à usage unique (rotation à chaque renouvellement).
+ *  - jeton d'accès : 1 h ;
+ *  - jeton de renouvellement : à usage unique (rotation à chaque renouvellement).
+ * Tout est rangé dans la base partagée (plusieurs instances Vercel), avec une durée de vie, et
+ * seulement sous forme d'EMPREINTE SHA-256 pour les jetons et codes (jamais en clair).
  * Les adresses de retour sont limitées à Claude et aux adresses locales : un site tiers ne peut
  * pas se servir de ce serveur pour obtenir l'accès eBay d'un vendeur.
  * Les messages d'erreur OAuth sont en ASCII (RFC 6749 ; ils peuvent aller dans un en-tête HTTP).
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { readdir, rm } from 'node:fs/promises'
-import { join } from 'node:path'
 import type { Response } from 'express'
 import type { OAuthRegisteredClientsStore } from '@modelcontextprotocol/sdk/server/auth/clients.js'
 import {
@@ -21,19 +20,17 @@ import {
   InvalidGrantError,
   InvalidScopeError,
   InvalidTargetError,
-  InvalidTokenError,
-  TemporarilyUnavailableError
+  InvalidTokenError
 } from '@modelcontextprotocol/sdk/server/auth/errors.js'
 import type { AuthorizationParams, OAuthServerProvider } from '@modelcontextprotocol/sdk/server/auth/provider.js'
 import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js'
 import type { OAuthClientInformationFull, OAuthTokenRevocationRequest, OAuthTokens } from '@modelcontextprotocol/sdk/shared/auth.js'
-import { readJson, writeJsonAtomic } from '../core/jsonFile.js'
+import type { SharedStore } from '../storage/docStore.js'
 import { isAllowedRedirect, type RemoteSettings } from './settings.js'
 
 export const SCOPE = 'annonces'
 const CODE_TTL_MS = 5 * 60_000
 const PENDING_TTL_MS = 15 * 60_000
-const MAX_PENDING = 5_000
 
 export function randomToken(): string {
   return randomBytes(32).toString('base64url')
@@ -83,18 +80,33 @@ interface RefreshGrant extends AccessGrant {
 }
 
 const CLIENT_ID_RE = /^[A-Za-z0-9_-]{8,64}$/
-const HASH_RE = /^[0-9a-f]{64}$/
+const TOKEN_RE = /^[A-Za-z0-9_-]{20,100}$/
 
-/** Clients OAuth enregistrés (un fichier par client). */
-export class FileClientsStore implements OAuthRegisteredClientsStore {
+/** Espaces de stockage. */
+const S = {
+  clients: 'oauth/clients',
+  pending: 'oauth/pending',
+  ebayState: 'oauth/ebay-state',
+  codes: 'oauth/codes',
+  access: 'oauth/access',
+  refresh: 'oauth/refresh'
+} as const
+
+/** Empreinte d'un jeton reçu, ou null s'il n'a pas la forme d'un jeton émis ici. */
+function tokenKey(token: string | null | undefined): string | null {
+  return token && TOKEN_RE.test(token) ? hashToken(token) : null
+}
+
+/** Clients OAuth enregistrés (DCR). */
+export class StoreClientsStore implements OAuthRegisteredClientsStore {
   constructor(
-    private readonly dir: string,
+    private readonly store: SharedStore,
     private readonly settings: RemoteSettings
   ) {}
 
   async getClient(clientId: string): Promise<OAuthClientInformationFull | undefined> {
     if (!CLIENT_ID_RE.test(clientId)) return undefined
-    return (await readJson<OAuthClientInformationFull>(join(this.dir, `${clientId}.json`)).catch(() => null)) ?? undefined
+    return (await this.store.get<OAuthClientInformationFull>(S.clients, clientId)) ?? undefined
   }
 
   async registerClient(client: Omit<OAuthClientInformationFull, 'client_id' | 'client_id_issued_at'>): Promise<OAuthClientInformationFull> {
@@ -114,7 +126,7 @@ export class FileClientsStore implements OAuthRegisteredClientsStore {
       tos_uri: undefined,
       policy_uri: undefined
     }
-    await writeJsonAtomic(join(this.dir, `${full.client_id}.json`), stored)
+    await this.store.put(S.clients, full.client_id, stored)
     return stored
   }
 }
@@ -127,21 +139,15 @@ export interface ProviderHooks {
 }
 
 export class EbayOAuthProvider implements OAuthServerProvider {
-  readonly clientsStore: FileClientsStore
-  private readonly pending = new Map<string, PendingAuthorization>()
-  private readonly ebayStates = new Map<string, { pendingId: string; expiresAt: number }>()
-  private readonly codes = new Map<string, IssuedCode>()
-  private readonly access = new Map<string, AccessGrant>()
-  private readonly refreshDir: string
+  readonly clientsStore: StoreClientsStore
 
   constructor(
     private readonly settings: RemoteSettings,
-    dataDir: string,
+    private readonly store: SharedStore,
     private readonly hooks: ProviderHooks,
     private readonly now: () => number = Date.now
   ) {
-    this.clientsStore = new FileClientsStore(join(dataDir, 'oauth', 'clients'), settings)
-    this.refreshDir = join(dataDir, 'oauth', 'refresh')
+    this.clientsStore = new StoreClientsStore(store, settings)
   }
 
   // --- Étape 1 : /authorize → page de consentement --------------------------------------------
@@ -149,8 +155,6 @@ export class EbayOAuthProvider implements OAuthServerProvider {
   async authorize(client: OAuthClientInformationFull, params: AuthorizationParams, res: Response): Promise<void> {
     this.checkResource(params.resource)
     const scopes = this.checkScopes(params.scopes)
-    this.purge()
-    if (this.pending.size >= MAX_PENDING) throw new TemporarilyUnavailableError('Too many pending authorizations, retry in a few minutes')
     const pending: PendingAuthorization = {
       id: randomToken(),
       csrf: randomToken(),
@@ -162,58 +166,63 @@ export class EbayOAuthProvider implements OAuthServerProvider {
       scopes,
       expiresAt: this.now() + PENDING_TTL_MS
     }
-    this.pending.set(pending.id, pending)
+    await this.store.put(S.pending, hashToken(pending.id), pending, { ttlMs: PENDING_TTL_MS })
     this.hooks.renderConsent(res, pending)
   }
 
   /** Étape 2 : réponse du vendeur sur la page de consentement. */
-  takePending(id: string, csrf: string): PendingAuthorization | null {
-    const pending = this.pending.get(id)
+  async takePending(id: string, csrf: string): Promise<PendingAuthorization | null> {
+    const key = tokenKey(id)
+    if (!key) return null
+    const pending = await this.store.get<PendingAuthorization>(S.pending, key)
     if (!pending || pending.expiresAt < this.now() || !safeEqual(pending.csrf, csrf)) return null
     return pending
   }
 
   /** Le vendeur accepte : on retient la demande le temps du passage chez eBay. */
-  startEbayLogin(pending: PendingAuthorization): string {
+  async startEbayLogin(pending: PendingAuthorization): Promise<string> {
     const state = randomToken()
-    pending.csrf = randomToken() // le formulaire ne peut pas être renvoyé une seconde fois
-    this.ebayStates.set(state, { pendingId: pending.id, expiresAt: pending.expiresAt })
+    const ttlMs = Math.max(1000, pending.expiresAt - this.now())
+    // Nouveau jeton anti-rejeu : le formulaire ne peut pas être renvoyé une seconde fois.
+    await this.store.put(S.pending, hashToken(pending.id), { ...pending, csrf: randomToken() }, { ttlMs })
+    await this.store.put(S.ebayState, hashToken(state), { pendingId: pending.id }, { ttlMs })
     return state
   }
 
-  cancel(pending: PendingAuthorization): void {
-    this.pending.delete(pending.id)
+  async cancel(pending: PendingAuthorization): Promise<void> {
+    await this.store.delete(S.pending, hashToken(pending.id))
   }
 
   /** Étape 3 : retour d'eBay. Renvoie la demande d'origine (usage unique). */
-  takeEbayState(state: string | null | undefined): PendingAuthorization | null {
-    if (!state) return null
-    const entry = this.ebayStates.get(state)
-    this.ebayStates.delete(state)
-    if (!entry || entry.expiresAt < this.now()) return null
-    const pending = this.pending.get(entry.pendingId) ?? null
-    this.pending.delete(entry.pendingId)
-    return pending
+  async takeEbayState(state: string | null | undefined): Promise<PendingAuthorization | null> {
+    const key = tokenKey(state)
+    if (!key) return null
+    const entry = await this.store.take<{ pendingId: string }>(S.ebayState, key)
+    if (!entry) return null
+    const pending = await this.store.take<PendingAuthorization>(S.pending, hashToken(entry.pendingId))
+    return pending && pending.expiresAt >= this.now() ? pending : null
   }
 
   /** Étape 4 : le vendeur est connecté chez eBay → code à usage unique pour Claude. */
-  issueCode(pending: PendingAuthorization, sellerId: string): string {
+  async issueCode(pending: PendingAuthorization, sellerId: string): Promise<string> {
     const code = randomToken()
-    this.codes.set(hashToken(code), {
+    const entry: IssuedCode = {
       clientId: pending.clientId,
       sellerId,
       codeChallenge: pending.codeChallenge,
       redirectUri: pending.redirectUri,
       scopes: pending.scopes,
       expiresAt: this.now() + CODE_TTL_MS
-    })
+    }
+    await this.store.put(S.codes, hashToken(code), entry, { ttlMs: CODE_TTL_MS, owner: sellerId })
     return code
   }
 
   // --- Étape 5 : /token -----------------------------------------------------------------------
 
   async challengeForAuthorizationCode(client: OAuthClientInformationFull, authorizationCode: string): Promise<string> {
-    const entry = this.codes.get(hashToken(authorizationCode))
+    const key = tokenKey(authorizationCode)
+    const entry = key ? await this.store.get<IssuedCode>(S.codes, key) : null
     if (!entry || entry.clientId !== client.client_id || entry.expiresAt < this.now()) {
       throw new InvalidGrantError('Invalid or expired authorization code')
     }
@@ -227,9 +236,8 @@ export class EbayOAuthProvider implements OAuthServerProvider {
     redirectUri?: string,
     resource?: URL
   ): Promise<OAuthTokens> {
-    const key = hashToken(authorizationCode)
-    const entry = this.codes.get(key)
-    this.codes.delete(key) // usage unique, même en cas d'échec
+    const key = tokenKey(authorizationCode)
+    const entry = key ? await this.store.take<IssuedCode>(S.codes, key) : null // usage unique, même en cas d'échec
     if (!entry || entry.clientId !== client.client_id || entry.expiresAt < this.now()) {
       throw new InvalidGrantError('Invalid or expired authorization code')
     }
@@ -247,10 +255,12 @@ export class EbayOAuthProvider implements OAuthServerProvider {
     resource?: URL
   ): Promise<OAuthTokens> {
     this.checkResource(resource)
-    const file = join(this.refreshDir, `${hashToken(refreshToken)}.json`)
-    const grant = await readJson<RefreshGrant>(file).catch(() => null)
-    if (!grant || grant.clientId !== client.client_id) throw new InvalidGrantError('Invalid refresh token')
-    await rm(file, { force: true }) // rotation : l'ancien jeton ne sert qu'une fois
+    const key = tokenKey(refreshToken)
+    const grant = key ? await this.store.get<RefreshGrant>(S.refresh, key) : null
+    if (!key || !grant || grant.clientId !== client.client_id) throw new InvalidGrantError('Invalid refresh token')
+    // Rotation : l'ancien jeton ne sert qu'une fois (retrait atomique : deux demandes simultanées
+    // ne peuvent pas l'utiliser toutes les deux).
+    if (!(await this.store.take<RefreshGrant>(S.refresh, key))) throw new InvalidGrantError('Invalid refresh token')
     if (grant.expiresAt < this.now()) throw new InvalidGrantError('Expired refresh token')
     if (!(await this.hooks.hasEbayConnection(grant.sellerId))) {
       throw new InvalidGrantError('eBay connection missing or revoked: reconnect the connector')
@@ -265,22 +275,19 @@ export class EbayOAuthProvider implements OAuthServerProvider {
     const accessToken = randomToken()
     const refreshToken = randomToken()
     const ttl = this.settings.accessTokenTtlSeconds
-    this.access.set(hashToken(accessToken), { clientId, sellerId, scopes, expiresAt: now + ttl * 1000 })
-    const grant: RefreshGrant = {
-      clientId,
-      sellerId,
-      scopes,
-      createdAt: now,
-      expiresAt: now + this.settings.refreshTokenTtlDays * 86_400_000
-    }
-    await writeJsonAtomic(join(this.refreshDir, `${hashToken(refreshToken)}.json`), grant)
+    const refreshTtlMs = this.settings.refreshTokenTtlDays * 86_400_000
+    const access: AccessGrant = { clientId, sellerId, scopes, expiresAt: now + ttl * 1000 }
+    const grant: RefreshGrant = { clientId, sellerId, scopes, createdAt: now, expiresAt: now + refreshTtlMs }
+    await this.store.put(S.access, hashToken(accessToken), access, { ttlMs: ttl * 1000, owner: sellerId })
+    await this.store.put(S.refresh, hashToken(refreshToken), grant, { ttlMs: refreshTtlMs, owner: sellerId })
     return { access_token: accessToken, token_type: 'Bearer', expires_in: ttl, refresh_token: refreshToken, scope: scopes.join(' ') }
   }
 
   // --- Vérification et révocation -------------------------------------------------------------
 
   async verifyAccessToken(token: string): Promise<AuthInfo> {
-    const grant = this.access.get(hashToken(token))
+    const key = tokenKey(token)
+    const grant = key ? await this.store.get<AccessGrant>(S.access, key) : null
     if (!grant || grant.expiresAt < this.now()) throw new InvalidTokenError('Invalid or expired access token')
     return {
       token,
@@ -293,25 +300,17 @@ export class EbayOAuthProvider implements OAuthServerProvider {
   }
 
   async revokeToken(client: OAuthClientInformationFull, request: OAuthTokenRevocationRequest): Promise<void> {
-    const key = hashToken(request.token)
-    const grant = this.access.get(key)
-    if (grant?.clientId === client.client_id) this.access.delete(key)
-    const file = join(this.refreshDir, `${key}.json`)
-    const refresh = await readJson<RefreshGrant>(file).catch(() => null)
-    if (refresh?.clientId === client.client_id) await rm(file, { force: true })
+    const key = tokenKey(request.token)
+    if (!key) return
+    for (const scope of [S.access, S.refresh]) {
+      const grant = await this.store.get<AccessGrant>(scope, key)
+      if (grant?.clientId === client.client_id) await this.store.delete(scope, key)
+    }
   }
 
   /** Coupe tous les accès d'un vendeur (connexion eBay révoquée, compte supprimé). */
   async revokeSeller(sellerId: string): Promise<void> {
-    for (const [key, grant] of this.access) if (grant.sellerId === sellerId) this.access.delete(key)
-    for (const [key, code] of this.codes) if (code.sellerId === sellerId) this.codes.delete(key)
-    const files = await readdir(this.refreshDir).catch(() => [] as string[])
-    for (const name of files) {
-      if (!HASH_RE.test(name.replace(/\.json$/, ''))) continue
-      const file = join(this.refreshDir, name)
-      const grant = await readJson<RefreshGrant>(file).catch(() => null)
-      if (grant?.sellerId === sellerId) await rm(file, { force: true })
-    }
+    await this.store.deleteOwner(sellerId, [S.access, S.refresh, S.codes])
   }
 
   // --- Contrôles ------------------------------------------------------------------------------
@@ -328,13 +327,5 @@ export class EbayOAuthProvider implements OAuthServerProvider {
     const asked = (requested ?? []).filter((s) => s !== 'offline_access')
     if (asked.some((s) => s !== SCOPE)) throw new InvalidScopeError(`Unknown scope. Available scope: ${SCOPE}`)
     return [SCOPE]
-  }
-
-  private purge(): void {
-    const now = this.now()
-    for (const [k, v] of this.pending) if (v.expiresAt < now) this.pending.delete(k)
-    for (const [k, v] of this.ebayStates) if (v.expiresAt < now) this.ebayStates.delete(k)
-    for (const [k, v] of this.codes) if (v.expiresAt < now) this.codes.delete(k)
-    for (const [k, v] of this.access) if (v.expiresAt < now) this.access.delete(k)
   }
 }

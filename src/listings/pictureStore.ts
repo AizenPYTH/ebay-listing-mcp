@@ -2,29 +2,30 @@
  * Photos à envoyer sur eBay, avec mémoire des envois déjà faits (une même photo n'est pas
  * renvoyée deux fois, ce qui économise le quota UploadSiteHostedPictures).
  */
-import { join } from 'node:path'
 import { stat } from 'node:fs/promises'
 import type { EbayContext } from '../ebay/context.js'
 import { classifyPicture, MAX_PICTURES, uploadExternalPicture, uploadLocalPicture } from '../ebay/pictures.js'
-import { readJson, withFileLock, writeJsonAtomic } from '../core/jsonFile.js'
 import { UserInputError } from '../errors.js'
+import type { DocStore } from '../storage/docStore.js'
 
 /** eBay garde 30 jours une photo non utilisée : on ne réutilise pas un envoi de plus de 25 jours. */
 const REUSE_MS = 25 * 24 * 3_600_000
 
+type Uploads = Record<string, { url: string; at: number }>
+const KEY = 'pictures'
+
 export class PictureStore {
-  private data: Record<string, { url: string; at: number }> | null = null
-  private readonly file: string
+  private data: Uploads | null = null
 
+  /** `scope` : espace du vendeur (`sellers/<vendeur>`), document `pictures`. */
   constructor(
-    dir: string,
+    private readonly store: DocStore,
+    private readonly scope: string,
     private readonly now: () => number = Date.now
-  ) {
-    this.file = join(dir, 'pictures.json')
-  }
+  ) {}
 
-  private async load(): Promise<Record<string, { url: string; at: number }>> {
-    this.data ??= (await readJson<Record<string, { url: string; at: number }>>(this.file).catch(() => null)) ?? {}
+  private async load(): Promise<Uploads> {
+    this.data ??= (await this.store.get<Uploads>(this.scope, KEY).catch(() => null)) ?? {}
     return this.data
   }
 
@@ -56,7 +57,7 @@ export class PictureStore {
   async resolve(ctx: EbayContext, pictures: string[]): Promise<{ urls: string[]; uploads: number }> {
     const errors = PictureStore.validate(pictures)
     if (errors.length) throw new UserInputError(errors.join(' '))
-    const data = await this.load()
+    let data = await this.load()
     const urls: string[] = []
     let uploads = 0
     for (const input of pictures) {
@@ -73,8 +74,12 @@ export class PictureStore {
       }
       const url = source.kind === 'file' ? await uploadLocalPicture(ctx, source.path) : await uploadExternalPicture(ctx, source.url)
       uploads++
-      data[key] = { url, at: this.now() }
-      await withFileLock(this.file, () => writeJsonAtomic(this.file, data))
+      const entry = { url, at: this.now() }
+      data = this.data = await this.store.update<Uploads>(this.scope, KEY, (current) => {
+        // Les envois de plus de 30 jours ne servent plus : on les oublie au passage.
+        const kept = Object.entries(current ?? {}).filter(([, v]) => this.now() - v.at < 30 * 24 * 3_600_000)
+        return { ...Object.fromEntries(kept), [key]: entry }
+      })
       urls.push(url)
     }
     return { urls, uploads }

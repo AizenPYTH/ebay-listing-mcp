@@ -21,9 +21,13 @@ export interface RemoteSettings {
   allowLoopbackRedirects: boolean
   /** Nom affiché sur les pages (consentement, accueil). */
   serviceName: string
+  serviceDescription: string
   /** Éditeur du service (personne ou société) et contact support, affichés sur les pages légales. */
   publisherName: string
   supportEmail: string
+  /** Mentions légales : adresse et statut de l'éditeur (null = « à compléter » affiché sur la page). */
+  publisherAddress: string | null
+  publisherStatus: string | null
   /** Jeton de vérification des notifications eBay de suppression de compte (32 à 80 caractères). */
   ebayVerificationToken: string | null
   /** Durées de vie des jetons émis pour Claude. */
@@ -31,7 +35,25 @@ export interface RemoteSettings {
   refreshTokenTtlDays: number
   /** Plafond d'appels eBay par vendeur et par jour (protège le quota commun de l'application). */
   userDailyCallLimit: number
+  /** Plafond global d'appels Trading API par jour, tous vendeurs confondus (sous le quota eBay de l'application). */
+  globalTradingDailyLimit: number
+  /** Nombre maximal d'annonces par opération d'écriture (lots limités). */
+  maxListingsPerOperation: number
+  /** Durée maximale d'une fonction chez l'hébergeur (s) — doit être égale au maxDuration de vercel.json. */
+  functionMaxDurationSeconds: number
+  /** Durée de travail d'une opération (s), avec une marge sous la durée maximale de la fonction. */
+  operationTimeBudgetSeconds: number
+  /** Secret de la tâche planifiée de nettoyage (Vercel Cron) ; null = route désactivée. */
+  cronSecret: string | null
 }
+
+/** Valeurs validées pour ListingFlow (modifiables par variables d'environnement). */
+export const LISTINGFLOW = {
+  serviceName: 'ListingFlow',
+  serviceDescription: 'Assistant de gestion d’annonces pour vendeurs eBay',
+  publisherName: 'Farouq Dib',
+  supportEmail: 'FAROUQDIB@gmail.com'
+} as const
 
 function intVar(env: NodeJS.ProcessEnv, name: string, fallback: number, min: number, max: number): number {
   const raw = env[name]?.trim()
@@ -42,7 +64,9 @@ function intVar(env: NodeJS.ProcessEnv, name: string, fallback: number, min: num
 }
 
 export function loadRemoteSettings(env: NodeJS.ProcessEnv = process.env): RemoteSettings {
-  const rawUrl = env.PUBLIC_URL?.trim()
+  // Vercel fournit l'adresse de production : utilisée si PUBLIC_URL n'est pas défini.
+  const vercelHost = env.VERCEL_PROJECT_PRODUCTION_URL?.trim()
+  const rawUrl = env.PUBLIC_URL?.trim() || (vercelHost ? `https://${vercelHost}` : '')
   if (!rawUrl) throw new ConfigError('PUBLIC_URL manquant : adresse publique https du service (ex. https://annonces.exemple.fr).')
   let publicUrl: URL
   try {
@@ -69,6 +93,15 @@ export function loadRemoteSettings(env: NodeJS.ProcessEnv = process.env): Remote
     if (!/^https:\/\//.test(uri)) throw new ConfigError('ALLOWED_REDIRECT_URIS : chaque adresse doit commencer par https://')
   }
 
+  const supportEmail = env.SUPPORT_EMAIL?.trim() || LISTINGFLOW.supportEmail
+  if (!/^[^\s@<>"']+@[^\s@<>"']+\.[A-Za-z]{2,}$/.test(supportEmail)) throw new ConfigError('SUPPORT_EMAIL invalide : attendu une adresse e-mail.')
+
+  const cronSecret = env.CRON_SECRET?.trim() || null
+  if (cronSecret && cronSecret.length < 16) throw new ConfigError('CRON_SECRET doit faire au moins 16 caractères.')
+
+  const maxDuration = intVar(env, 'FUNCTION_MAX_DURATION_SECONDS', 300, 60, 900)
+  const budget = intVar(env, 'OPERATION_TIME_BUDGET_SECONDS', maxDuration - 60, 30, maxDuration - 30)
+
   return {
     publicUrl,
     mcpUrl: new URL('/mcp', publicUrl),
@@ -76,13 +109,21 @@ export function loadRemoteSettings(env: NodeJS.ProcessEnv = process.env): Remote
     host: env.HOST?.trim() || '0.0.0.0',
     allowedRedirectUris: [...CLAUDE_CALLBACKS, ...extra],
     allowLoopbackRedirects: env.ALLOW_LOOPBACK_REDIRECTS?.trim() !== 'false',
-    serviceName: env.SERVICE_NAME?.trim() || 'Annonces eBay pour Claude',
-    publisherName: env.PUBLISHER_NAME?.trim() || '(éditeur à renseigner)',
-    supportEmail: env.SUPPORT_EMAIL?.trim() || '',
+    serviceName: env.SERVICE_NAME?.trim() || LISTINGFLOW.serviceName,
+    serviceDescription: env.SERVICE_DESCRIPTION?.trim() || LISTINGFLOW.serviceDescription,
+    publisherName: env.PUBLISHER_NAME?.trim() || LISTINGFLOW.publisherName,
+    supportEmail,
+    publisherAddress: env.PUBLISHER_ADDRESS?.trim() || null,
+    publisherStatus: env.PUBLISHER_STATUS?.trim() || null,
     ebayVerificationToken: token,
     accessTokenTtlSeconds: intVar(env, 'ACCESS_TOKEN_TTL_SECONDS', 3600, 300, 86_400),
     refreshTokenTtlDays: intVar(env, 'REFRESH_TOKEN_TTL_DAYS', 60, 1, 365),
-    userDailyCallLimit: intVar(env, 'USER_DAILY_CALL_LIMIT', 1500, 50, 1_000_000)
+    userDailyCallLimit: intVar(env, 'USER_DAILY_CALL_LIMIT', 1000, 50, 1_000_000),
+    globalTradingDailyLimit: intVar(env, 'GLOBAL_TRADING_DAILY_LIMIT', 4500, 100, 10_000_000),
+    maxListingsPerOperation: intVar(env, 'MAX_LISTINGS_PER_OPERATION', 100, 1, 500),
+    functionMaxDurationSeconds: maxDuration,
+    operationTimeBudgetSeconds: budget,
+    cronSecret
   }
 }
 

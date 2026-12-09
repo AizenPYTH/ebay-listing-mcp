@@ -1,7 +1,12 @@
 /**
  * Pages HTML du service en ligne : consentement, messages, et pages publiques exigées par
- * l'annuaire des connecteurs (accueil, documentation, confidentialité, conditions, support).
- * Tout texte dynamique est échappé. Aucune ressource externe (pas de script, pas de police).
+ * l'annuaire des connecteurs (accueil, documentation, confidentialité, conditions, mentions
+ * légales, support). Tout texte dynamique est échappé. Aucune ressource externe (pas de script,
+ * pas de police, pas de cookie).
+ *
+ * Les passages marqués « À COMPLÉTER » / « À VÉRIFIER » (encadrés jaunes) sont des informations
+ * juridiques que l'éditeur doit fournir ou faire valider : ils ne doivent plus apparaître avant
+ * l'ouverture publique (voir docs/vercel.md, « Points juridiques »).
  */
 import type { PendingAuthorization } from './oauthProvider.js'
 import type { RemoteSettings } from './settings.js'
@@ -15,16 +20,22 @@ h1{font-size:1.6rem}h2{font-size:1.2rem;margin-top:2rem}a{color:#0654ba}
 .card{border:1px solid #d2d2d7;border-radius:12px;padding:20px 24px;margin:24px 0}
 .actions{display:flex;gap:12px;margin-top:20px}button{font-size:1rem;padding:10px 18px;border-radius:8px;border:1px solid #0654ba;cursor:pointer}
 .primary{background:#0654ba;color:#fff}.secondary{background:#fff;color:#0654ba}
-nav a{margin-right:14px}footer{margin-top:48px;font-size:.85rem;color:#6e6e73}code{background:#f5f5f7;padding:1px 5px;border-radius:4px}`
+nav a{margin-right:14px}footer{margin-top:48px;font-size:.85rem;color:#6e6e73}code{background:#f5f5f7;padding:1px 5px;border-radius:4px}
+.todo{background:#fff8d6;border:1px solid #e6c200;border-radius:6px;padding:2px 6px}`
+
+/** Information juridique manquante ou à faire valider : affichée en évidence, jamais inventée. */
+function todo(text: string): string {
+  return `<span class="todo">${escapeHtml(text)}</span>`
+}
 
 export function layout(settings: RemoteSettings, title: string, body: string): string {
   const name = escapeHtml(settings.serviceName)
   return `<!DOCTYPE html>
 <html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${escapeHtml(title)} – ${name}</title><style>${STYLE}</style></head>
-<body><nav><a href="/">Accueil</a><a href="/documentation">Documentation</a><a href="/confidentialite">Confidentialité</a><a href="/conditions">Conditions</a><a href="/support">Support</a></nav>
+<body><nav><a href="/">Accueil</a><a href="/documentation">Documentation</a><a href="/confidentialite">Confidentialité</a><a href="/conditions">Conditions</a><a href="/mentions-legales">Mentions légales</a><a href="/support">Support</a></nav>
 ${body}
-<footer>${name} · édité par ${escapeHtml(settings.publisherName)} · service indépendant, non affilié à eBay Inc. ni à Anthropic.</footer>
+<footer>${name} · édité par ${escapeHtml(settings.publisherName)} · <a href="mailto:${escapeHtml(settings.supportEmail)}">${escapeHtml(settings.supportEmail)}</a> · service indépendant, non affilié à eBay Inc. ni à Anthropic.</footer>
 </body></html>`
 }
 
@@ -61,21 +72,23 @@ export function messagePage(settings: RemoteSettings, title: string, text: strin
 }
 
 function contact(settings: RemoteSettings): string {
-  return settings.supportEmail
-    ? `<a href="mailto:${escapeHtml(settings.supportEmail)}">${escapeHtml(settings.supportEmail)}</a>`
-    : '(adresse de support à renseigner)'
+  return `<a href="mailto:${escapeHtml(settings.supportEmail)}">${escapeHtml(settings.supportEmail)}</a>`
 }
+
+const DRAFT = `<p class="todo">Brouillon : les passages surlignés sont à compléter ou à faire valider (juriste, CNIL, conditions eBay) avant l’ouverture publique.</p>`
 
 export function homePage(settings: RemoteSettings): string {
   return layout(
     settings,
     'Accueil',
     `<h1>${escapeHtml(settings.serviceName)}</h1>
+<p><strong>${escapeHtml(settings.serviceDescription)}.</strong></p>
 <p>Un connecteur pour Claude qui aide les vendeurs eBay à <strong>créer des annonces</strong> et à <strong>modifier leurs annonces en ligne</strong>
 (titres, descriptions, prix, quantités, photos, caractéristiques), y compris par lots, avec aperçu, confirmation et annulation.</p>
 <div class="card"><p><strong>Adresse du connecteur à ajouter dans Claude :</strong><br><code>${escapeHtml(settings.mcpUrl.href)}</code></p>
 <p>Claude → Paramètres → Connecteurs → Ajouter un connecteur personnalisé, puis « Se connecter » et suivre la connexion eBay.</p></div>
-<p>Gratuit. Le service n’utilise aucune IA de son côté : c’est Claude qui rédige, le service exécute après ta confirmation.</p>`
+<p>Disponible pour les vendeurs de la place de marché eBay France (ebay.fr).</p>
+<p>Le service n’utilise aucune IA de son côté : c’est Claude qui rédige, le service exécute après ta confirmation.</p>`
   )
 }
 
@@ -104,13 +117,17 @@ export function documentationPage(settings: RemoteSettings): string {
 <li>« Annule la dernière modification de prix. »</li>
 </ul>
 <h2>Limites</h2>
-<ul><li>500 annonces au maximum par demande ; les gros lots sont découpés et suivis avec etat_operation.</li>
+<ul><li>${settings.maxListingsPerOperation} annonces au maximum par opération : pour plus, Claude découpe en plusieurs lots.</li>
+<li>Une opération longue s’arrête proprement entre deux paquets avant la durée maximale du service ; les annonces non traitées
+sont listées par etat_operation et n’ont pas été modifiées : il suffit de relancer pour elles (nouvel aperçu et confirmation).</li>
+<li>${settings.userDailyCallLimit} appels eBay au maximum par compte et par jour (remise à zéro à minuit UTC).</li>
 <li>Annonces à variantes : lecture seule.</li>
 <li>Photos : adresses https publiques uniquement.</li>
 <li>Une publication qui entraînerait des frais d’insertion eBay est bloquée, sauf accord explicite.</li></ul>
 <h2>Dépannage</h2>
 <ul><li>« Reconnecte le connecteur » : Claude → Paramètres → Connecteurs → ce connecteur → Déconnecter puis Se connecter.</li>
-<li>« Limite eBay atteinte » : le quota d’appels du jour est épuisé ; réessaie après la remise à zéro indiquée.</li></ul>
+<li>« Limite eBay atteinte » ou « limite quotidienne du service » : réessaie après la remise à zéro indiquée.</li>
+<li>« Durée maximale atteinte » : relance la même demande pour les annonces marquées « non_traitee ».</li></ul>
 <p>Support : ${contact(settings)}</p>`
   )
 }
@@ -120,23 +137,40 @@ export function privacyPage(settings: RemoteSettings): string {
     settings,
     'Politique de confidentialité',
     `<h1>Politique de confidentialité</h1>
-<p><em>Brouillon à faire valider avant la mise en ligne publique.</em></p>
-<h2>Responsable du traitement</h2><p>${escapeHtml(settings.publisherName)} — contact : ${contact(settings)}</p>
+${DRAFT}
+<h2>Responsable du traitement</h2>
+<p>${escapeHtml(settings.publisherName)} — ${settings.publisherAddress ? escapeHtml(settings.publisherAddress) : todo('adresse postale à compléter')} — contact : ${contact(settings)}</p>
 <h2>Données traitées</h2>
 <ul>
 <li><strong>Identité eBay</strong> : identifiant de compte et pseudo, pour rattacher l’accès au bon vendeur.</li>
-<li><strong>Jetons d’accès eBay</strong> : conservés chiffrés (AES-256-GCM), jamais affichés ni transmis à Claude.</li>
+<li><strong>Jetons d’accès eBay</strong> : conservés chiffrés (AES-256-GCM, clé distincte de la base de données), jamais affichés ni transmis à Claude.</li>
+<li><strong>Jetons de connexion Claude</strong> : conservés uniquement sous forme d’empreinte (non réversible).</li>
 <li><strong>Sauvegardes d’annonces</strong> : état des champs modifiés avant chaque modification, pour permettre l’annulation.</li>
 <li><strong>Journal des opérations</strong> : résumé des créations et modifications (identifiants d’annonces, statut).</li>
+<li><strong>Compteurs d’usage</strong> : nombre d’appels eBay du jour, pour appliquer les limites d’usage.</li>
+<li><strong>Données techniques</strong> : adresse IP et journal des requêtes (méthode, chemin, code de réponse, durée), traités par l’hébergeur pour la sécurité et le bon fonctionnement.</li>
 </ul>
-<p>Le service ne lit ni commandes, ni messages, ni paiements, ni données d’acheteurs. Il ne lit pas l’historique de tes conversations Claude.</p>
-<h2>Finalité et base légale</h2><p>Exécuter les demandes que tu fais à Claude sur tes annonces (exécution du service que tu as demandé).</p>
+<p>Le service ne lit ni commandes, ni messages, ni paiements, ni données d’acheteurs. Il ne lit pas l’historique de tes conversations Claude.
+Il ne dépose aucun cookie.</p>
+<h2>Finalité et base légale</h2>
+<p>Exécuter les demandes que tu fais à Claude sur tes annonces eBay. Base légale envisagée : exécution du service que tu as demandé
+(article 6.1.b du RGPD). ${todo('base légale à valider')}</p>
 <h2>Durées de conservation</h2>
 <ul><li>Sauvegardes et journal des opérations : 30 jours.</li>
-<li>Jetons eBay : jusqu’à la déconnexion, l’expiration ou la suppression de ton compte eBay.</li></ul>
-<h2>Destinataires</h2><p>eBay (exécution des appels d’API) et l’hébergeur du service. Aucune vente ni partage de données à des fins publicitaires.</p>
-<h2>Tes droits</h2><p>Accès, rectification, effacement : écris à ${contact(settings)}. La suppression de ton compte eBay entraîne l’effacement automatique de tes données.
-Tu peux aussi saisir la CNIL.</p>`
+<li>Jetons de confirmation : 10 minutes ; codes de connexion : 5 minutes ; jetons d’accès Claude : 1 heure ; jetons de renouvellement Claude : 60 jours.</li>
+<li>Compteurs d’usage : 2 jours.</li>
+<li>Jetons eBay et profil : jusqu’à ta demande de suppression, la révocation de l’accès chez eBay ou la suppression de ton compte eBay.
+${todo('durée maximale en cas d’inactivité à décider')}</li>
+<li>Journaux techniques de l’hébergeur : durée limitée fixée par son offre. ${todo('durée à préciser')}</li></ul>
+<h2>Hébergement et destinataires</h2>
+<p>Hébergement du service : Vercel (fonctions exécutées dans la région de Francfort). Base de données : Neon (PostgreSQL, région de Francfort).
+Appels d’API : eBay. Aucune vente ni partage de données à des fins publicitaires.</p>
+<p>${todo('Vercel et Neon sont des sociétés américaines : garanties encadrant un éventuel transfert hors Union européenne (accords de traitement, clauses types, Data Privacy Framework) à vérifier et à citer ici')}</p>
+<h2>Sécurité</h2>
+<p>Connexions chiffrées (HTTPS), jetons eBay chiffrés, données séparées par vendeur, confirmation obligatoire avant toute écriture sur eBay.</p>
+<h2>Tes droits</h2>
+<p>Accès, rectification, effacement, limitation, opposition et portabilité : écris à ${contact(settings)}.
+La suppression de ton compte eBay entraîne l’effacement automatique de tes données. Tu peux aussi adresser une réclamation à la CNIL (cnil.fr).</p>`
   )
 }
 
@@ -145,15 +179,39 @@ export function termsPage(settings: RemoteSettings): string {
     settings,
     'Conditions d’utilisation',
     `<h1>Conditions d’utilisation</h1>
-<p><em>Brouillon à faire valider avant la mise en ligne publique.</em></p>
+${DRAFT}
 <ul>
-<li>Service gratuit, fourni « en l’état », sans garantie de disponibilité.</li>
+<li>Service édité par ${escapeHtml(settings.publisherName)}, réservé aux vendeurs de la place de marché eBay France.</li>
+<li>Service fourni « en l’état », sans garantie de disponibilité. ${todo('gratuité ou conditions tarifaires à préciser')}</li>
 <li>Chaque écriture sur eBay n’a lieu qu’après ta confirmation explicite d’un aperçu : tu restes responsable du contenu de tes annonces
 et du respect des règles d’eBay.</li>
 <li>Des limites d’usage par vendeur protègent le quota d’appels partagé avec les autres utilisateurs.</li>
+<li>Tu peux arrêter à tout moment : déconnecte le connecteur dans Claude et, si tu le souhaites, demande la suppression de tes données.</li>
 <li>Service indépendant, non affilié à eBay Inc. ni à Anthropic. « eBay » est une marque d’eBay Inc.</li>
+<li>${todo('limitation de responsabilité, droit applicable et juridiction compétente à faire rédiger ou valider')}</li>
 </ul>
 <p>Contact : ${contact(settings)}</p>`
+  )
+}
+
+export function legalNoticePage(settings: RemoteSettings): string {
+  return layout(
+    settings,
+    'Mentions légales',
+    `<h1>Mentions légales</h1>
+${DRAFT}
+<h2>Éditeur</h2>
+<ul>
+<li>Nom : ${escapeHtml(settings.publisherName)}</li>
+<li>Statut : ${settings.publisherStatus ? escapeHtml(settings.publisherStatus) : todo('particulier ou entreprise (et numéro SIRET le cas échéant) à compléter')}</li>
+<li>Adresse : ${settings.publisherAddress ? escapeHtml(settings.publisherAddress) : todo('adresse postale à compléter')}</li>
+<li>Contact : ${contact(settings)}</li>
+<li>Directeur de la publication : ${escapeHtml(settings.publisherName)} ${todo('à confirmer')}</li>
+</ul>
+<h2>Hébergeur</h2>
+<p>Vercel Inc. ${todo('adresse et téléphone de l’hébergeur à recopier depuis la page légale officielle de Vercel')}</p>
+<h2>Base de données</h2>
+<p>Neon (PostgreSQL), région de Francfort. ${todo('raison sociale et adresse à recopier depuis la page légale officielle de Neon')}</p>`
   )
 }
 

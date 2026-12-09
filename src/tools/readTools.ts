@@ -225,7 +225,7 @@ export function registerReadTools(r: ToolRegistrar): void {
       }
       const list = await deps.operations.list(10)
       return {
-        enCours: deps.operations.isBusy(),
+        enCours: await deps.operations.runningOperation(),
         operations: list.map((o) => ({
           operationId: o.operationId,
           outil: o.outil,

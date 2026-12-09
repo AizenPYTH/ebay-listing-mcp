@@ -1,5 +1,6 @@
 # Déploiement sur un serveur à soi (ex. Oracle Cloud « Always Free ») :
-#   - « app » : le connecteur (image construite depuis ce dépôt), données dans le volume « data » ;
+#   - « app » : le connecteur (image construite depuis ce dépôt) ; toutes les données sont dans la
+#     base PostgreSQL (DATABASE_URL), rien sur le disque du serveur ;
 #   - « caddy » : HTTPS automatique (certificat Let's Encrypt) pour ton nom de domaine.
 # Les secrets sont dans le fichier .env À CÔTÉ de ce fichier, sur le serveur seulement (jamais dans Git).
 services:
@@ -9,9 +10,6 @@ services:
     env_file: .env
     environment:
       PORT: "8080"
-      EBAY_MCP_DATA_DIR: /data
-    volumes:
-      - data:/data
     expose:
       - "8080"
 
@@ -31,6 +29,5 @@ services:
       - app
 
 volumes:
-  data:
   caddy_data:
   caddy_config:

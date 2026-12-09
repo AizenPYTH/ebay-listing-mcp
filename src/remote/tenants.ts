@@ -1,17 +1,15 @@
 /**
  * Un espace par vendeur : ses dépendances (session eBay, confirmations, opérations, sauvegardes)
- * et son propre masqueur de secrets. Les espaces inactifs sont libérés de la mémoire (jamais
- * pendant une opération en cours).
+ * et son propre masqueur de secrets. Toutes les données sont dans la base partagée, rangées sous
+ * `sellers/<vendeur>` ; l'instance ne garde en mémoire qu'un cache, libéré après 30 minutes
+ * d'inactivité (jamais pendant une opération en cours).
  */
 import { createHash } from 'node:crypto'
-import { readdir, rm, stat } from 'node:fs/promises'
-import { join } from 'node:path'
-import { buildDeps } from '../app.js'
+import { buildDeps, type RemoteStorage } from '../app.js'
 import type { LoadedConfig } from '../config.js'
-import { readJson, writeJsonAtomic } from '../core/jsonFile.js'
 import { Redactor } from '../core/redact.js'
 import type { EbayEnvironment } from '../config.js'
-import { sellerDir, type TokenStore } from '../ebay/tokenStore.js'
+import type { TokenStore } from '../ebay/tokenStore.js'
 import type { Deps } from '../listings/deps.js'
 
 export const RECONNECT_MESSAGE =
@@ -41,7 +39,7 @@ export interface TenantOptions {
   fetchImpl?: typeof fetch
   now?: () => number
   waitMs?: number
-  dailyCallLimit?: number
+  storage: RemoteStorage
   /** Appelé quand eBay refuse la connexion du vendeur (jeton révoqué) : couper l'accès Claude. */
   onLoggedOut(sellerId: string): Promise<void>
 }
@@ -58,8 +56,8 @@ export class Tenants {
     this.now = options.now ?? Date.now
   }
 
-  get dataDir(): string {
-    return this.loaded.server.dataDir
+  private get store() {
+    return this.options.storage.store
   }
 
   async get(sellerId: string): Promise<Tenant> {
@@ -82,7 +80,7 @@ export class Tenants {
       fetchImpl: this.options.fetchImpl,
       redactor,
       waitMs: this.options.waitMs,
-      dailyCallLimit: this.options.dailyCallLimit,
+      remote: this.options.storage,
       clock: this.options.now ? { now: this.options.now, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) } : undefined,
       loggedOut: { message: RECONNECT_MESSAGE, onLoggedOut: () => this.options.onLoggedOut(sellerId) }
     })
@@ -106,44 +104,29 @@ export class Tenants {
   }
 
   async saveProfile(sellerId: string, profile: SellerProfile): Promise<void> {
-    await writeJsonAtomic(join(sellerDir(this.dataDir, sellerId), 'profile.json'), profile)
+    await this.store.put(`sellers/${sellerId}`, 'profile', profile)
   }
 
   async loadProfile(sellerId: string): Promise<SellerProfile | null> {
-    return readJson<SellerProfile>(join(sellerDir(this.dataDir, sellerId), 'profile.json')).catch(() => null)
+    return this.store.get<SellerProfile>(`sellers/${sellerId}`, 'profile').catch(() => null)
   }
 
-  /** Efface TOUTES les données d'un vendeur (jetons, sauvegardes, opérations, profil). */
+  /** Efface TOUTES les données d'un vendeur (jetons, sauvegardes, opérations, profil, compteurs). */
   async deleteSeller(sellerId: string): Promise<boolean> {
     this.entries.delete(sellerId)
-    const dir = sellerDir(this.dataDir, sellerId)
-    const existed = await stat(dir).then(
-      () => true,
-      () => false
-    )
+    const existed = (await this.tokenStore.load(sellerId).catch(() => null)) !== null || (await this.loadProfile(sellerId)) !== null
     await this.tokenStore.remove(sellerId)
-    await rm(dir, { recursive: true, force: true })
+    await this.store.deleteOwner(sellerId)
     return existed
   }
 
-  /** Durée de conservation : sauvegardes et opérations de plus de 30 jours supprimées. */
-  async purgeOld(): Promise<number> {
-    const root = join(this.dataDir, 'sellers')
-    const limit = this.now() - RETENTION_MS
-    let removed = 0
-    for (const seller of await readdir(root).catch(() => [] as string[])) {
-      for (const sub of ['backups', 'operations']) {
-        const dir = join(root, seller, sub)
-        for (const name of await readdir(dir).catch(() => [] as string[])) {
-          const file = join(dir, name)
-          const info = await stat(file).catch(() => null)
-          if (info && info.mtimeMs < limit) {
-            await rm(file, { force: true })
-            removed++
-          }
-        }
-      }
-    }
-    return removed
+  /**
+   * Entretien (tâche planifiée quotidienne) : sauvegardes et opérations de plus de 30 jours
+   * supprimées, documents expirés (jetons de confirmation, autorisations…) effacés.
+   */
+  async purgeOld(): Promise<{ anciens: number; expires: number }> {
+    const anciens = await this.store.purgeOlderThan('^sellers/[^/]+/(backups|operations)(/|$)', this.now() - RETENTION_MS)
+    const expires = await this.store.purgeExpired()
+    return { anciens, expires }
   }
 }

@@ -7,10 +7,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import { buildDeps } from '../app.js'
+import { buildDeps, type RemoteStorage } from '../app.js'
 import type { LoadedConfig } from '../config.js'
 import { Redactor } from '../core/redact.js'
-import { FileTokenStore, MemoryKeyProvider } from '../ebay/tokenStore.js'
+import { FileTokenStore, MemoryKeyProvider, type TokenStore } from '../ebay/tokenStore.js'
 import type { InventoryItem, Offer } from '../ebay/inventory.js'
 import type { Deps } from '../listings/deps.js'
 import { createMcpServer } from '../server.js'
@@ -36,10 +36,42 @@ export interface World {
   /** Limite eBay atteinte sur ces appels Trading. */
   rateLimited: Set<string>
   call(name: string, args: Record<string, unknown>): Promise<{ text: string; json: Record<string, unknown>; isError: boolean }>
+  /** Connecteur en ligne : une autre instance (autre « fonction » Vercel) partageant la même base. */
+  instance(): Promise<{ deps: Deps; call: World['call']; close(): Promise<void> }>
+  /** Avance l'horloge simulée. */
+  advance(ms: number): void
   close(): Promise<void>
 }
 
-export async function createWorld(): Promise<World> {
+export interface WorldOptions {
+  /** Stockage partagé du connecteur en ligne (sinon : fichiers locaux). */
+  remote?: RemoteStorage
+  sellerId?: string
+  tokenStore?: TokenStore
+}
+
+type Call = World['call']
+
+async function connectClient(deps: Deps, redactor: Redactor): Promise<{ client: Client; call: Call }> {
+  const { server } = createMcpServer(async () => deps, redactor)
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  const client = new Client({ name: 'test', version: '1' })
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
+  const call: Call = async (name, args) => {
+    const res = (await client.callTool({ name, arguments: args })) as { content: Array<{ type: string; text: string }>; isError?: boolean }
+    const text = res.content.map((c) => c.text).join('\n')
+    let json: Record<string, unknown>
+    try {
+      json = JSON.parse(text) as Record<string, unknown>
+    } catch {
+      json = {}
+    }
+    return { text, json, isError: res.isError === true }
+  }
+  return { client, call }
+}
+
+export async function createWorld(options: WorldOptions = {}): Promise<World> {
   const dir = await mkdtemp(join(tmpdir(), 'ebay-mcp-world-'))
   const fake = new FakeEbay()
   const items = new Map<string, FakeItemOptions>()
@@ -289,8 +321,9 @@ export async function createWorld(): Promise<World> {
       dataDir: dir
     }
   }
-  const tokenStore = new FileTokenStore(dir, new MemoryKeyProvider())
-  await tokenStore.save('default', {
+  const sellerId = options.sellerId ?? 'default'
+  const tokenStore = options.tokenStore ?? new FileTokenStore(dir, new MemoryKeyProvider())
+  await tokenStore.save(sellerId, {
     environment: 'production',
     refreshToken: 'v^1.1#REFRESH-TOKEN-DU-VENDEUR-987654',
     refreshTokenExpiresAt: null,
@@ -300,22 +333,23 @@ export async function createWorld(): Promise<World> {
   })
   let clock = Date.parse('2026-12-09T10:00:00Z')
   const redactor = new Redactor()
-  const deps = buildDeps(loaded, {
-    fetchImpl: fake.fetch,
-    tokenStore,
-    redactor,
-    waitMs: 10_000,
-    clock: {
-      now: () => clock,
-      sleep: async (ms) => {
-        clock += ms
+  const build = () =>
+    buildDeps(loaded, {
+      sellerId,
+      fetchImpl: fake.fetch,
+      tokenStore,
+      redactor,
+      waitMs: 10_000,
+      remote: options.remote,
+      clock: {
+        now: () => clock,
+        sleep: async (ms) => {
+          clock += ms
+        }
       }
-    }
-  })
-  const { server } = createMcpServer(async () => deps, redactor)
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
-  const client = new Client({ name: 'test', version: '1' })
-  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
+    })
+  const deps = build()
+  const { client, call } = await connectClient(deps, redactor)
 
   return {
     fake,
@@ -328,16 +362,14 @@ export async function createWorld(): Promise<World> {
     fees,
     failStatus,
     rateLimited,
-    async call(name, args) {
-      const res = (await client.callTool({ name, arguments: args })) as { content: Array<{ type: string; text: string }>; isError?: boolean }
-      const text = res.content.map((c) => c.text).join('\n')
-      let json: Record<string, unknown>
-      try {
-        json = JSON.parse(text) as Record<string, unknown>
-      } catch {
-        json = {}
-      }
-      return { text, json, isError: res.isError === true }
+    call,
+    async instance() {
+      const other = build()
+      const connected = await connectClient(other, redactor)
+      return { deps: other, call: connected.call, close: () => connected.client.close() }
+    },
+    advance(ms) {
+      clock += ms
     },
     async close() {
       await client.close()

@@ -13,9 +13,28 @@ Claude**.
 - ✅ **Étape 1 (code) faite** : commande `serve-http`, OAuth pour Claude, connexion eBay par
   redirection, un espace par vendeur, notifications de suppression de compte, plafond quotidien
   par vendeur, pages publiques, `Dockerfile`, tests de bout en bout (contre un faux eBay).
-- ⏳ **Étape 2** : tes décisions (section 5).
-- ⏳ **Étapes 3 à 7** : hébergement, application eBay, tests réels, soumission → voir
-  [`deploiement.md`](deploiement.md).
+- ✅ **Étape 2 : décisions prises** — nom **ListingFlow**, description « Assistant de gestion
+  d'annonces pour vendeurs eBay », éditeur Farouq Dib, support FAROUQDIB@gmail.com, hébergement
+  **Vercel** (Hobby pour les essais privés, **Pro** avant l'ouverture publique), base **Neon**
+  à Francfort, **France uniquement**, nouvelle application eBay dédiée, projet Vercel séparé
+  pour le sandbox, adresse de départ `listingflow.vercel.app`, limites provisoires 1 000 appels
+  eBay par vendeur et par jour et 4 500 appels Trading par jour au total, opérations longues
+  par lots limités.
+- ✅ **Adaptation à Vercel faite** : stockage PostgreSQL (Neon) avec migrations automatiques,
+  jetons eBay chiffrés avant d'entrer dans la base, état OAuth et confirmations partagés entre
+  instances, verrou d'écriture partagé, opérations à durée limitée (arrêt propre entre deux
+  paquets, reprise des annonces non traitées), plafonds d'appels comptés en base, point d'entrée
+  `api/index.js`, `vercel.json`, nettoyage quotidien protégé, pages ListingFlow avec mentions
+  légales à compléter.
+- ⏳ **Étapes suivantes (toi)** : comptes Vercel et Neon, application eBay dédiée, déploiement
+  de test sandbox, puis production → guide pas à pas : [`vercel.md`](vercel.md).
+- ⏳ **Avant l'ouverture publique** : points juridiques ([`vercel.md`](vercel.md), section 8),
+  passage en Vercel Pro, puis soumission à l'annuaire ([`deploiement.md`](deploiement.md),
+  étape « Soumission »).
+
+> Les sections 3 à 7 ci-dessous décrivent le plan initial ; quand elles parlent d'hébergement
+> avec disque ou d'une seule instance, la version Vercel (base Neon, plusieurs instances) les
+> remplace.
 
 ---
 

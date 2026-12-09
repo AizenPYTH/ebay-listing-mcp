@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { FakeEbay, testContext } from '../test/fakeEbay.js'
 import { argsHash, canonicalJson, ConfirmationRegistry } from './confirmation.js'
 import { OperationManager } from './operations.js'
+import { FileDocStore, MemoryDocStore } from '../storage/docStore.js'
 import { QuotaService, quotaRefusal } from './quota.js'
 import { RateLimiter } from './rateLimiter.js'
 import { Redactor } from './redact.js'
@@ -27,22 +28,32 @@ describe('jeton de confirmation', () => {
     expect(argsHash('t', { a: 1 })).not.toBe(argsHash('u', { a: 1 }))
   })
 
-  it('expire après 10 minutes', () => {
+  it('expire après 10 minutes', async () => {
     let now = 0
     const reg = new ConfirmationRegistry(() => now)
-    const { token } = reg.issue('modifier_annonces', { a: 1 })
+    const { token } = await reg.issue('modifier_annonces', { a: 1 })
     now = 10 * 60_000 + 1
-    expect(() => reg.consume('modifier_annonces', { a: 1 }, token)).toThrow(/expiré|inconnu/)
+    await expect(reg.consume('modifier_annonces', { a: 1 }, token)).rejects.toThrow(/expiré|inconnu/)
   })
 
-  it('usage unique, lié à l’outil et aux arguments, renvoie les données figées', () => {
+  it('usage unique, lié à l’outil et aux arguments, renvoie les données figées', async () => {
     const reg = new ConfirmationRegistry(() => 0)
-    const a = reg.issue('creer_annonces', { x: 1 }, { skus: ['S1'] })
-    expect(reg.consume<{ skus: string[] }>('creer_annonces', { x: 1, confirm: true }, a.token)).toEqual({ skus: ['S1'] })
-    expect(() => reg.consume('creer_annonces', { x: 1 }, a.token)).toThrow(/déjà utilisé/)
-    const b = reg.issue('creer_annonces', { x: 1 })
-    expect(() => reg.consume('modifier_annonces', { x: 1 }, b.token)).toThrow(/arguments/)
-    expect(() => reg.consume('creer_annonces', { x: 1 }, b.token)).toThrow(/déjà utilisé/)
+    const a = await reg.issue('creer_annonces', { x: 1 }, { skus: ['S1'] })
+    expect(await reg.consume<{ skus: string[] }>('creer_annonces', { x: 1, confirm: true }, a.token)).toEqual({ skus: ['S1'] })
+    await expect(reg.consume('creer_annonces', { x: 1 }, a.token)).rejects.toThrow(/déjà utilisé/)
+    const b = await reg.issue('creer_annonces', { x: 1 })
+    await expect(reg.consume('modifier_annonces', { x: 1 }, b.token)).rejects.toThrow(/arguments/)
+    await expect(reg.consume('creer_annonces', { x: 1 }, b.token)).rejects.toThrow(/déjà utilisé/)
+  })
+
+  it('un vendeur ne peut pas utiliser le jeton d’un autre', async () => {
+    const shared = new MemoryDocStore(() => 0)
+    const a = new ConfirmationRegistry(() => 0, 600_000, shared, 'sellers/a/confirmations')
+    const b = new ConfirmationRegistry(() => 0, 600_000, shared, 'sellers/b/confirmations')
+    const t = await a.issue('modifier_annonces', { x: 1 })
+    await expect(b.consume('modifier_annonces', { x: 1 }, t.token)).rejects.toThrow(/inconnu/)
+    expect(await a.consume('modifier_annonces', { x: 1 }, t.token)).toBeNull()
+    await expect(a.consume('modifier_annonces', { x: 1 }, '../../etc')).rejects.toThrow(/inconnu/)
   })
 })
 
@@ -90,7 +101,7 @@ describe('quota', () => {
 
 describe('opérations', () => {
   it('une seule écriture à la fois, état enregistré, reprise après arrêt', async () => {
-    const ops = new OperationManager(join(dir, 'ops'))
+    const ops = new OperationManager(new FileDocStore(dir), 'ops')
     let release: () => void = () => undefined
     const gate = new Promise<void>((resolve) => {
       release = resolve
@@ -100,7 +111,7 @@ describe('opérations', () => {
       await gate
     })
     expect(started.finished).toBe(false)
-    expect(() => ops.assertIdle()).toThrow(/déjà en cours/)
+    await expect(ops.assertIdle()).rejects.toThrow(/déjà en cours/)
     release()
     await new Promise((resolve) => setTimeout(resolve, 20))
     const record = await ops.get(started.record.operationId)
@@ -110,7 +121,7 @@ describe('opérations', () => {
     await mkdir(join(dir, 'ops2'), { recursive: true })
     const file = join(dir, 'ops2', 'op-20261209-100000-abcdef.json')
     await writeFile(file, JSON.stringify({ ...record, operationId: 'op-20261209-100000-abcdef', statut: 'en_cours' }))
-    expect(await new OperationManager(join(dir, 'ops2')).markInterrupted()).toEqual(['op-20261209-100000-abcdef'])
+    expect(await new OperationManager(new FileDocStore(dir), 'ops2').markInterrupted()).toEqual(['op-20261209-100000-abcdef'])
     expect(JSON.parse(await readFile(file, 'utf-8')).statut).toBe('interrompue')
   })
 })

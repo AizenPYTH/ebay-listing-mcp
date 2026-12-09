@@ -4,7 +4,7 @@
  */
 import { randomBytes } from 'node:crypto'
 import { addCalls, type CallEstimate } from '../core/quota.js'
-import type { ItemResult, OperationHandle } from '../core/operations.js'
+import { packetPacer, TIME_STOP_MESSAGE, type ItemResult, type OperationHandle } from '../core/operations.js'
 import { EbayRateLimitError, errorMessage, UserInputError } from '../errors.js'
 import { validateSpecifics, type SpecificsInput } from '../ebay/aspects.js'
 import { getCategoryConditions, resolveCondition } from '../ebay/condition.js'
@@ -273,9 +273,19 @@ export async function executeCreation(
   const iso = () => new Date(deps.now()).toISOString()
   await op.record(listings.map((l) => ({ annonce: l.sku, sku: l.sku, titre: l.title, statut: 'non_traitee' })))
   let stopped: string | null = null
+  let timeStopped = false
 
+  const pacer = packetPacer(op, deps.now)
   for (let start = 0; start < listings.length && !stopped; start += INVENTORY_BULK_MAX) {
     const packet = listings.slice(start, start + INVENTORY_BULK_MAX)
+    if (!pacer.next()) {
+      // Service en ligne : plus assez de temps avant la limite de durée → arrêt propre, rien n'est entamé.
+      await op.record(
+        listings.slice(start).map((l) => ({ annonce: l.sku, sku: l.sku, titre: l.title, statut: 'non_traitee', detail: 'non commencée (durée maximale atteinte)' }))
+      )
+      timeStopped = true
+      break
+    }
     const results = new Map<string, ItemResult>()
     const fail = (p: PreparedListing, erreur: string, extra: Record<string, unknown> = {}) =>
       results.set(p.sku, { annonce: p.sku, sku: p.sku, titre: p.title, statut: 'echec', erreur, ...extra })
@@ -436,6 +446,7 @@ export async function executeCreation(
     syncCalls()
   }
   if (stopped) op.stopOnLimit(stopped)
+  else if (timeStopped) op.stopOnTime(TIME_STOP_MESSAGE)
   syncCalls()
 }
 
