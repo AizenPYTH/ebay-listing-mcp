@@ -1,6 +1,7 @@
 # Fiche de soumission à l'annuaire Claude — ListingFlow (BROUILLON)
 
-> **Ne pas soumettre.** Adresse de référence **provisoire** : `https://listingflow-lilac.vercel.app`.
+> Adresse définitive : **`https://listingflow.fr`** (domaine acheté le 9 décembre 2026). **Ne soumettre qu'une fois
+> la bascule terminée** : domaine relié à Vercel, `PUBLIC_URL` mis à jour, eBay mis à jour, pages vérifiées.
 > Toute soumission et tout changement d'adresse demandent ton accord.
 
 ## 1. Exigences officielles (avec leur source)
@@ -45,8 +46,8 @@
   - Service indépendant, non affilié à eBay Inc. ni à Anthropic.
 - **Catégories (1 à 5) :** à choisir dans la liste du portail (liste non publiée) ; proposition : commerce /
   productivité.
-- **Documentation :** `https://listingflow-lilac.vercel.app/documentation` (provisoire)
-- **Politique de confidentialité :** `https://listingflow-lilac.vercel.app/confidentialite` (provisoire)
+- **Documentation :** `https://listingflow.fr/documentation`
+- **Politique de confidentialité :** `https://listingflow.fr/confidentialite`
 - **Support :** farouqdib@gmail.com
 - **Icône :** proposition originale (étiquette de prix et flux, violet, sans logo ni couleurs d'eBay), PNG 512×512
   transparent et SVG.
@@ -90,7 +91,7 @@
 
 | Élément | Valeur |
 |---|---|
-| Point MCP | `https://listingflow-lilac.vercel.app/mcp` (provisoire) ; HTTP « streamable », sans état |
+| Point MCP | `https://listingflow.fr/mcp` ; HTTP « streamable », sans état |
 | Authentification | OAuth 2.0 : métadonnées `/.well-known/oauth-authorization-server`, inscription dynamique des clients, PKCE S256 obligatoire |
 | Adresses de retour autorisées | claude.ai et claude.com (`/api/mcp/auth_callback`), plus les adresses locales (Claude Code, MCP Inspector) |
 | Jetons | jetons Claude stockés sous forme d'empreinte ; jetons eBay chiffrés AES-256-GCM ; jetons de confirmation à usage unique (10 minutes) |
