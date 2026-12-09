@@ -1,16 +1,69 @@
 # ListingFlow — préparation du lancement
 
-État au 9 décembre 2026. Adresse du service : `https://listingflow-lilac.vercel.app`
+État au 9 décembre 2026. Adresse du service (provisoire) : `https://listingflow-lilac.vercel.app`
 
-Légende : ✅ fait ou vérifié · 👤 à faire par toi · 🤖 je peux le faire, **après ton accord** · ⚖️ à faire valider (juriste, CNIL, textes officiels)
+Légende : ✅ fait ou vérifié · 👤 à faire par toi · 🤖 je peux le faire, **après ton accord** · ⚖️ à faire valider (juriste, eBay, Anthropic)
 
 > Règle pour tout ce document : ne m'envoie jamais un mot de passe, un code à 6 chiffres, un QR code, un code de
 > secours, une clé ou ton adresse postale dans le chat. Ces valeurs se tapent **uniquement** dans les écrans de
 > Vercel, Neon ou eBay.
 
+> **ListingFlow n'est pas prêt pour d'autres vendeurs.** Les pages légales restent marquées « Brouillon » et les
+> blocages listés en fin de document doivent être levés d'abord.
+
 ---
 
-## 1. Double authentification (2FA) 👤
+## Plan d'action, dans l'ordre
+
+### A. Ce que je peux préparer ou vérifier seul (sans rien publier)
+
+1. ✅ Brouillon complet de politique de confidentialité, avec la liste des informations à obtenir :
+   [preparation/confidentialite-brouillon.md](preparation/confidentialite-brouillon.md)
+2. ✅ Analyse des mentions légales et des Conditions, et questions au juriste :
+   [preparation/questions-juriste.md](preparation/questions-juriste.md)
+3. ✅ Checklist eBay (contrat API, nom et logo) avec les sources :
+   [preparation/checklist-ebay.md](preparation/checklist-ebay.md)
+4. ✅ Plan de tests sandbox (à ne lancer qu'avec ton accord) :
+   [preparation/tests-sandbox.md](preparation/tests-sandbox.md)
+5. ✅ Fiche de soumission à l'annuaire Claude (à ne pas soumettre) :
+   [preparation/fiche-annuaire-claude.md](preparation/fiche-annuaire-claude.md)
+6. 🤖 Vérifier dans le code le nombre de nouvelles tentatives après une erreur eBay (règle eBay : 2 au plus) et ce
+   qui se passe quand un vendeur retire l'accès à ListingFlow chez eBay.
+7. 🤖 Rédiger les documents internes : procédure pour les demandes RGPD (accès, effacement), programme de
+   sécurité écrit, procédure en cas de fuite de données, registre des traitements.
+8. 🤖 Versions anglaises de la fiche de l'annuaire et de la documentation.
+9. 🤖 Scripts de préparation du sandbox (politiques de vente, emplacement d'inventaire), lancés seulement avec
+   ton accord.
+
+### B. Tes décisions et actions
+
+1. 👤 Activer la 2FA sur **Vercel**, **Neon** et **GitHub** (guide en section 1), puis me dire « 2FA faite ».
+2. 👤 Trouver un juriste et lui transmettre `questions-juriste.md` et `confidentialite-brouillon.md`.
+3. 👤 Récupérer les informations A1 à A3 du brouillon de confidentialité (journaux Vercel, DPA Vercel et Neon),
+   ou me laisser les chercher dans les pages publiques.
+4. 👤 Décider de l'**adresse définitive** du site (garder `listingflow-lilac.vercel.app` ou prendre un nom de
+   domaine) **avant** toute soumission à l'annuaire.
+5. 👤 Facultatif : dans Vercel, renseigner « Farouq Dib » comme nom sur la facturation (aide pour R3 de
+   `questions-juriste.md`).
+6. 👤 Préparer le sandbox eBay quand tu seras prêt (clés sandbox, utilisateur de test, RuName sandbox), puis
+   valider avec moi le projet Vercel et la branche Neon séparés.
+7. 👤 Choisir ou valider une **icône** originale.
+8. 👤 Supprimer « Vercel token » des Network secrets de l'environnement quand on aura fini avec Vercel (il expire
+   vers le 16 décembre).
+
+### C. À faire confirmer (juriste, eBay, Anthropic)
+
+1. ⚖️ **Juriste** : les 13 questions de `questions-juriste.md` (anonymat LCEN, Neon, RGPD, base légale,
+   transferts, clauses des Conditions).
+2. ⚖️ **eBay** : usage du nom « eBay » dans la phrase d'accroche (page d'autorisation de marque) ; clause des
+   utilisateurs finaux du contrat API ; conservation de l'identifiant de compte eBay ; plus tard,
+   l'Application Growth Check.
+3. ⚖️ **Anthropic** : compte de test pour les examinateurs (sandbox accepté ?) ; acceptation d'une API tierce ;
+   portée de l'engagement « transactions financières ».
+
+---
+
+## 1. Double authentification (2FA) 👤 — non confirmée
 
 Je ne peux ni l'activer à ta place ni vérifier qu'elle est active : Vercel et Neon ne donnent pas cette information
 par leur API. Dis-moi simplement « 2FA faite » quand c'est terminé.
@@ -47,26 +100,11 @@ Bon à savoir : chez Neon, retirer la 2FA plus tard demande un code et ne prend 
 
 ---
 
-## 2. Clé API Neon
+## 2. Clé API Neon ✅ fait
 
-**Vérifié ✅ : elle n'est plus nécessaire.**
-
-- Elle n'a servi qu'à relier le projet Neon à ListingFlow depuis cette session (commande `neon init`).
-- Le site en ligne ne l'utilise pas. Il utilise `DATABASE_URL`, qui contient le mot de passe de la base, et ce
-  mot de passe est **différent** de la clé API. Supprimer la clé **ne coupe pas** la base de données.
-- Aucun fichier du projet, aucun réglage Vercel et aucun fichier de configuration Neon de cette machine n'utilise
-  ou ne contient `NEON_API_KEY`.
-- Seule conséquence : si tu veux un jour que je crée la branche « sandbox » depuis ici, il faudra créer une
-  nouvelle clé temporaire.
-
-**Où la supprimer (2 endroits) 👤 :**
-
-1. **Chez Neon** : console Neon → menu de ton profil → **Account settings** → **API keys** → la clé créée
-   aujourd'hui → **Revoke**. Si tu l'avais créée pour l'organisation : **Organization settings** → **API keys**.
-2. **Dans Claude** : dans la barre de titre de cette session, ouvre le menu de l'environnement **« ListingFlow et
-   eBay Manager »** → **Edit** → **Network secrets** → supprime **« Neon API key »**.
-   Fais pareil pour **« Vercel token »** quand on aura fini avec Vercel. Il expire de toute façon 7 jours après sa
-   création.
+- Clé révoquée chez Neon et retirée des Network secrets de l'environnement (9 décembre 2026).
+- Le site n'en avait pas besoin : il utilise `DATABASE_URL`, qui n'a pas été touchée.
+- Pour créer un jour la branche « sandbox » depuis ici, il faudra une nouvelle clé temporaire.
 
 ---
 
@@ -80,49 +118,16 @@ Bon à savoir : chez Neon, retirer la 2FA plus tard demande un code et ne prend 
 | Région où tourne le service | Francfort (`fra1`) |
 | Protection | aperçus seulement : la production reste accessible à Claude |
 
-Optionnel grâce à Pro : autoriser des opérations plus longues (800 secondes au lieu de 300). Ce n'est pas nécessaire
-maintenant, et il faudrait changer le code et un réglage.
-
 ---
 
-## 4. Notifications eBay de suppression de compte
+## 4. Notifications eBay de suppression de compte ✅ fait
 
-**Vérifié avant de commencer ✅**
-
-- L'adresse `https://listingflow-lilac.vercel.app/ebay/account-deletion` répond correctement au « défi » d'eBay
-  (réponse 200 avec une empreinte de 64 caractères).
-- Le jeton de vérification déjà rangé dans Vercel fait 64 caractères. Il respecte la règle d'eBay : de 32 à 80
-  caractères, avec seulement des lettres, des chiffres, `_` et `-`.
-
-**Étapes (environ 5 minutes) 👤**
-
-1. Va sur developer.ebay.com, puis ton jeu de clés **SELL** → **Production** → **Alerts & Notifications** (la
-   page que tu m'as montrée).
-2. Section **Marketplace Account Deletion** : désactive **« Exempted from Marketplace Account Deletion »**.
-3. **Email to notify if marketplace account deletion notification endpoint is down** → **Edit** → une adresse
-   que tu lis vraiment → enregistre.
-4. **Marketplace account deletion notification endpoint** → **Edit** → colle exactement :
-   `https://listingflow-lilac.vercel.app/ebay/account-deletion`
-   (sans espace, sans `/` à la fin).
-5. **Verification token** :
-   - dans un autre onglet, ouvre Vercel → équipe **facteo** → projet **listingflow** → **Settings** →
-     **Environment Variables** → `EBAY_VERIFICATION_TOKEN` ;
-   - affiche la valeur et copie-la ;
-   - colle-la **uniquement** dans le champ eBay.
-6. **Save**. eBay envoie aussitôt un défi et ListingFlow répond tout seul. Si eBay affiche une erreur, recopie-moi
-   le message exact, **sans le jeton**.
-7. Clique sur **Send Test Notification**.
-8. Dis-moi « c'est fait ». Je vérifierai dans les journaux Vercel que la notification de test est bien arrivée et
-   a été acceptée.
-
-**À savoir**
-
-- Ce réglage vaut pour tout le jeu de clés **SELL**. Tes autres outils n'ont rien à faire : c'est ListingFlow
-  qui recevra les notifications.
-- eBay peut envoyer **beaucoup** de notifications, pas seulement pour tes vendeurs. Chacune coûte un tout petit
-  appel sur Vercel : regardons ensemble la page **Usage** de Vercel quelques jours après.
-- Si le site est en panne longtemps, eBay t'écrit à l'adresse de l'étape 3.
-- Si tu changes un jour l'adresse du site (nom de domaine), il faudra aussi la changer ici.
+- Exemption retirée, adresse `https://listingflow-lilac.vercel.app/ebay/account-deletion` enregistrée chez eBay
+  (jeu de clés **SELL**, production), jeton de vérification saisi depuis Vercel.
+- Notification de test envoyée le 9 décembre 2026 à 14 h 35 : reçue et acceptée (vérifié dans les journaux Vercel).
+- À surveiller : la page **Usage** de Vercel quelques jours après, car eBay envoie des notifications pour tous
+  les comptes supprimés, pas seulement les tiens.
+- Si l'adresse du site change un jour, il faudra la changer aussi ici.
 
 ---
 
@@ -135,180 +140,111 @@ ne publier que les coordonnées de l'hébergeur, à condition de lui avoir commu
 |---|---|
 | Éditeur | Farouq Dib, personne physique (`PUBLISHER_STATUS`) ✅ |
 | Anonymat | `PUBLISHER_ANONYMOUS=true` ✅ : adresse et téléphone **jamais** publiés, même s'ils sont renseignés par erreur |
-| Identité communiquée à l'hébergeur | ✅ adresse de facturation présente dans le compte Vercel (vérifiée par toi) |
+| Identité communiquée à l'hébergeur | adresse de facturation présente dans le compte Vercel (vérifiée par toi) ⚖️ suffisance à confirmer |
 | Contact | farouqdib@gmail.com (`SUPPORT_EMAIL`) ✅ |
 | Directeur de la publication | Farouq Dib ✅ |
 | Hébergeur | Vercel Inc., 440 N Barranca Avenue #4133, Covina, CA 91723, États-Unis ✅ (recopié de https://vercel.com/legal/privacy-notice) |
-| Base de données | Neon, région de Francfort, sans adresse (cité comme prestataire dans la politique de confidentialité) ⚖️ |
+| Base de données | Neon, région de Francfort, sans adresse ⚖️ |
+| Marques | « eBay est une marque d'eBay Inc. — service non affilié à eBay Inc. ni à Anthropic » ✅ |
 
-⚖️ **À faire valider** : que ListingFlow (gratuit, sans revenu, édité par un particulier, mais destiné à des vendeurs)
-relève bien d'une édition « à titre non professionnel ». Si ce n'est pas le cas : passer `PUBLISHER_ANONYMOUS` à
-`false` et renseigner `PUBLISHER_ADDRESS` et `PUBLISHER_PHONE` dans Vercel (jamais dans le chat).
+⚖️ **Non validé juridiquement.** Points ouverts dans
+[preparation/questions-juriste.md](preparation/questions-juriste.md) : qualification « non professionnel »,
+mention de Neon, identification auprès de Vercel, coordonnées RGPD. Si l'anonymat ne s'applique pas : passer
+`PUBLISHER_ANONYMOUS` à `false` et renseigner `PUBLISHER_ADDRESS` et `PUBLISHER_PHONE` dans Vercel (jamais dans
+le chat), après m'avoir montré le changement.
 
-Texte de loi : https://www.legifrance.gouv.fr/loda/article_lc/LEGIARTI000049568614
-
----|---|---|
-| Éditeur | Farouq Dib, **personne physique** | nom déjà affiché ; `PUBLISHER_STATUS` = « Personne physique » ✅ |
-| Adresse du domicile | `[ADRESSE POSTALE]` | `PUBLISHER_ADDRESS` 👤 dans Vercel |
-| Téléphone | `[NUMÉRO DE TÉLÉPHONE]` | `PUBLISHER_PHONE` 👤 dans Vercel (réglage prévu dans le code ✅) |
-| E-mail de contact | FAROUQDIB@gmail.com | déjà affiché ✅ |
-| Directeur de la publication | Farouq Dib | confirmé ✅ |
-| Hébergeur du site | Vercel Inc. — `[ADRESSE]` — `[TÉLÉPHONE]` | à recopier depuis la page légale **officielle** de Vercel |
-| Hébergeur de la base de données | Neon — `[RAISON SOCIALE]` — `[ADRESSE]` — `[TÉLÉPHONE]` | à recopier depuis la page légale **officielle** de Neon |
-| Responsable du traitement (RGPD) | Farouq Dib — `[ADRESSE POSTALE]` — e-mail | le même que l'éditeur |
-| Marques | « eBay est une marque d'eBay Inc. — service non affilié à eBay Inc. ni à Anthropic » | déjà affiché ✅ |
-
-⚖️ **À vérifier avant de décider de publier ton adresse et ton téléphone :** la loi française (LCEN) permet à
-une personne physique qui édite un site **à titre non professionnel** de ne publier que les coordonnées de
-l'hébergeur, à condition d'avoir donné son identité à cet hébergeur. Un service gratuit ouvert à d'autres
-vendeurs entre-t-il dans ce cas ? C'est à faire confirmer (juriste, service-public.fr).
+Texte de loi : https://www.legifrance.gouv.fr/codes/article_lc/LEGIARTI000049568614
 
 ---
 
-## 6. Politique de confidentialité — impératif avant d'ouvrir à d'autres vendeurs
+## 6. Politique de confidentialité ⛔ brouillon
 
-Reporté, d'accord : rien de ceci ne bloque tant que tu es le seul utilisateur. **Avant d'ouvrir**, chaque point
-doit être finalisé et vérifié :
+Brouillon complet, aligné sur le code :
+[preparation/confidentialite-brouillon.md](preparation/confidentialite-brouillon.md). Il reste :
 
-1. **Responsable du traitement** : identité, adresse (voir point 5) et e-mail de contact.
-2. **Liste exacte des données** : identifiant ou pseudo eBay, connexion eBay (jetons chiffrés), accès Claude
-   (empreintes de jetons), sauvegardes d'annonces et journal des opérations, date de dernière activité, compteurs
-   d'appels, journaux techniques de Vercel. 🤖 Je vérifierai que la page correspond **exactement** à ce que fait
-   le code.
-3. **Finalité et base légale** : l'exécution du service demandé par le vendeur ⚖️.
-4. **Durées de conservation** :
-   - 30 jours pour les sauvegardes et les opérations ;
-   - effacement complet après 12 mois sans utilisation ;
-   - effacement immédiat sur notification eBay ;
-   - durée des journaux Vercel de ton offre Pro : **à vérifier et à écrire**.
-5. **Destinataires et sous-traitants** : Vercel (hébergement), Neon (base de données), eBay (API), et Anthropic
-   pour ce qui s'affiche dans les conversations Claude ⚖️ (formulation à valider).
-6. **Transferts hors de l'Union européenne** : Vercel et Neon sont des sociétés américaines. Il faut citer leurs
-   accords de traitement des données (DPA) et le mécanisme utilisé (Data Privacy Framework ou clauses
-   contractuelles types) ⚖️.
-7. **Droits RGPD** :
-   - accès, rectification, effacement, limitation, portabilité, opposition ;
-   - comment les exercer (par e-mail), avec une réponse sous un mois ;
-   - droit de réclamation auprès de la CNIL.
-8. **Sécurité** : chiffrement des jetons, HTTPS, 2FA sur les comptes d'administration (point 1).
-9. **Cookies** : aucun aujourd'hui. À revoir si tu ajoutes un jour des statistiques de visite.
-10. **En cas de fuite de données** : procédure écrite (notification à la CNIL sous 72 heures en cas de risque),
-    et un **registre des traitements** (document interne, non publié).
-11. Retirer **tous** les encadrés jaunes « à compléter » et l'avertissement « brouillon ».
-12. Garder la même adresse `/confidentialite`. Elle est déjà déclarée chez eBay (page d'autorisation) et le sera
-    dans l'annuaire Claude.
+- base légale de chaque finalité ⚖️ ;
+- durée de conservation des journaux Vercel (offre Pro) ;
+- garanties de transfert hors UE (Vercel, Neon) ;
+- coordonnées du responsable du traitement compatibles avec l'anonymat ⚖️ ;
+- rôle d'Anthropic ⚖️ ;
+- procédure interne pour les demandes RGPD et en cas de fuite, registre des traitements (🤖 A7).
 
-**Pourquoi c'est impératif :**
-- eBay affiche ce lien sur la page où chaque vendeur autorise ListingFlow ;
-- l'annuaire Claude exige une politique de confidentialité ;
-- la loi (RGPD) s'applique dès que tu traites les données d'autres personnes.
+La page en ligne `/confidentialite` n'a **pas** été modifiée. Toute nouvelle version te sera montrée avant
+publication. Garder la même adresse `/confidentialite` : elle est déjà déclarée chez eBay.
 
 ---
 
-## 7. Gratuit au lancement
+## 7. Conditions — gratuit au lancement
 
-✅ La page **Conditions** indique : « ListingFlow est gratuit. »
-
-⚖️ Si le service devient payant un jour, il faudra mettre les conditions à jour **avant**.
-
-✅ Clause « Responsabilité » et « Droit applicable et litiges » ajoutée aux Conditions (texte validé par
-l'éditeur le 9 décembre 2026) ⚖️ à faire relire par un juriste avant l'ouverture à d'autres vendeurs.
+- ✅ « ListingFlow est gratuit. »
+- ✅ Clauses « Responsabilité » et « Droit applicable et litiges » (texte validé par l'éditeur le 9 décembre 2026).
+- ⚖️ Non relues par un juriste : vendeurs consommateurs, clause eBay pour les utilisateurs finaux (voir
+  `questions-juriste.md`, R5 et R6).
+- Si le service devient payant un jour, mettre les conditions à jour **avant**.
 
 ---
 
-## 8. Checklist eBay — contrat et nom/logo (à vérifier avant le lancement public)
+## 8. Checklist eBay — contrat et nom/logo
 
-À cocher en relisant les textes officiels : le **contrat de licence de l'API eBay** et la **politique de
-propriété intellectuelle d'eBay**. Les liens sont en bas de page.
+Détail, sources officielles et état de chaque point :
+[preparation/checklist-ebay.md](preparation/checklist-ebay.md).
 
-### Contrat de l'API
+Peut bloquer l'ouverture publique : politique de confidentialité (#3), clause des utilisateurs finaux (#8),
+« eBay » dans la phrase d'accroche (#14). Plus tard : Application Growth Check (#10) si le volume augmente.
 
-- [ ] Les clés (App ID, Cert ID) restent la propriété d'eBay : ne jamais les donner ni les transférer à quelqu'un
-      d'autre.
-- [ ] Les outils eBay servent seulement à faciliter l'utilisation d'eBay par toi et par tes utilisateurs.
-- [ ] Les utilisateurs de ListingFlow doivent accepter des conditions compatibles avec celles d'eBay, qui est
-      « tiers bénéficiaire » ⚖️. Retrouver la clause exacte et l'intégrer à la page Conditions.
-- [ ] Les données eBay ne servent qu'au service. Elles ne sont jamais revendues ni partagées, et elles sont
-      effacées à la demande ou sur notification (point 4).
-- [ ] Les notifications de suppression de compte sont actives (point 4).
-- [ ] Ne jamais contourner les quotas. Demander l'**Application Growth Check** avant d'avoir beaucoup
-      d'utilisateurs.
-- [ ] Affichage public de contenu eBay : le contrat a des règles particulières. ListingFlow n'affiche rien
-      publiquement, à confirmer.
-- [ ] La politique de confidentialité définitive est bien celle liée à la page d'autorisation eBay (RuName).
-
-### Nom et logo
-
-- [ ] **Aucun logo eBay**, ni sur le site, ni dans l'icône, ni dans la fiche de l'annuaire Claude : il faut une
-      licence écrite d'eBay.
-- [ ] **Aucune capture d'écran d'eBay**, y compris dans la documentation et la fiche de l'annuaire : il faut
-      aussi une licence écrite.
-- [x] « eBay » n'apparaît ni dans le nom du produit, ni dans l'adresse du site, ni dans le logo (ListingFlow).
-- [ ] « eBay » est utilisé seulement pour décrire (« pour vendeurs eBay »), jamais avec « officiel »,
-      « partenaire » ou « certifié eBay ».
-- [x] La mention « eBay est une marque d'eBay Inc. — service non affilié » est déjà sur toutes les pages.
-- [ ] Le logo et les couleurs de ListingFlow ne ressemblent pas à ceux d'eBay.
-- [x] Même prudence pour Claude et Anthropic : la mention « non affilié » est déjà présente.
-- [ ] La page d'autorisation eBay affiche « ListingFlow (SELL) » : vérifie que ça te convient.
+Aucun réglage eBay ne sera modifié sans guide pas à pas et sans ta confirmation.
 
 ---
 
 ## 9. Annuaire Claude
 
-### Déjà prêt ✅
+Fiche préparée, **non soumise** :
+[preparation/fiche-annuaire-claude.md](preparation/fiche-annuaire-claude.md).
 
-- Serveur en ligne, en HTTPS, joignable par Claude.
-- Connexion OAuth 2.0 (inscription automatique, PKCE), avec les adresses de retour claude.ai et claude.com.
-- Chacun des 10 outils a un titre et l'étiquette « lecture seule » ou « modifie des données ». Lecture et
-  écriture sont des outils séparés (aucun outil fourre-tout).
-- Messages d'erreur explicites. Le serveur n'appelle aucune IA.
-- Pages Documentation et Support, e-mail de support.
-- Test réel en lecture avec ton compte.
+Déjà prêt ✅ : serveur HTTPS, OAuth 2.0 (inscription automatique, PKCE), titres et annotations des 10 outils,
+lecture et écriture séparées, messages d'erreur explicites, pages Documentation et Support, test réel en lecture.
 
-### Préparable dès maintenant (🤖 je peux le rédiger)
+Avant de soumettre : voir « Blocages » ci-dessous.
 
-- La fiche :
-  - nom (100 caractères au maximum) ;
-  - phrase d'accroche (200 au maximum) ;
-  - description (2 000 au maximum) ;
-  - 1 à 5 catégories ;
-  - cas d'usage : ce que fait ListingFlow, ce qu'il faut avant de se connecter (un compte vendeur eBay France),
-    et le fait qu'il lit **et** modifie des données.
-- L'identifiant de la fiche (*slug*) : il est **définitif** une fois publié. Je propose `listingflow`.
-- Une icône originale, sans rien d'eBay 👤 (ou une proposition de ma part).
-- Le guide d'installation et d'utilisation (base : la page `/documentation`). Une version anglaise est peut-être
-  utile, à vérifier dans le portail.
+---
 
-### Décision à prendre avant de soumettre 👤
+## Blocages
 
-- **L'adresse définitive** : garder `listingflow-lilac.vercel.app` ou prendre un vrai nom de domaine ?
-  Changer d'adresse après la publication est un « changement important » qu'il faut déclarer à Anthropic, avec
-  un nouvel examen possible. Il faudrait aussi la changer chez eBay (RuName et point 4).
+### Avant d'ouvrir ListingFlow à d'autres vendeurs
 
-### Doit attendre
+- Politique de confidentialité incomplète (base légale, journaux, transferts, responsable du traitement).
+- Mentions légales et Conditions non validées par un juriste (anonymat, Neon, clauses face aux consommateurs).
+- Contrat eBay : clause des utilisateurs finaux absente ; usage du nom « eBay » dans la phrase d'accroche à vérifier.
+- 2FA non confirmée sur Vercel, Neon et GitHub.
+- Avertissement « Brouillon » encore affiché (volontairement) sur les pages légales.
 
-- Politique de confidentialité, conditions et mentions légales **définitives**, sans encadrés jaunes ni
-  « brouillon » (points 5 à 7).
-- Notifications eBay de suppression actives (point 4).
-- 2FA sur les comptes (point 1).
-- **Tests de tous les outils**, y compris création, modification et annulation : l'étape « Test & launch » du
-  portail demande de confirmer que chaque outil a été appelé. Tu as reporté ces tests ; le mieux est de les faire
-  sur le **sandbox eBay** (projet séparé, sans vraies annonces).
-- Vérifications eBay, contrat et nom (point 8).
+### Avant de soumettre à l'annuaire Claude
 
-La soumission se fait depuis le portail développeur de Claude (`claude.ai/directory/manage` d'après la
-documentation).
+- Tous les blocages ci-dessus.
+- Outils de création, modification et annulation jamais testés (tests sandbox à faire).
+- Pas de compte de test avec des données d'exemple pour les examinateurs.
+- Exemples de requêtes non encore vérifiés.
+- Pas d'icône.
+- Adresse définitive et *slug* non décidés.
+- Questions à Anthropic sans réponse (compte de test, API tierce, transactions financières).
 
 ---
 
 ## Sources
 
 - Vercel — double authentification : https://vercel.com/docs/two-factor-authentication
+- Vercel — journaux d'exécution : https://vercel.com/docs/logs/runtime · limites : https://vercel.com/docs/limits
+- Vercel — DPA : https://vercel.com/legal/dpa · conformité : https://vercel.com/docs/security/compliance
 - Neon — comptes (2FA, passkeys) : https://neon.com/docs/manage/accounts
+- Neon — DPA : https://neon.com/dpa · FAQ Databricks : https://neon.com/faqs/neon-contract-with-databricks
+- LCEN, article 1-1 : https://www.legifrance.gouv.fr/codes/article_lc/LEGIARTI000049568614
 - eBay — suppression de compte : https://developer.ebay.com/develop/guides/marketplace-user-account-deletion.md
-- eBay — page de réglage : https://www.developer.ebay.com/marketplace-account-deletion
-- eBay — contrat de licence API : https://developer.ebay.com/develop/api-license-agreement
+- eBay — contrat de licence API : https://developer.ebay.com/join/api-license-agreement
+- eBay — Application Growth Check : https://developer.ebay.com/grow/application-growth-check
 - eBay — propriété intellectuelle : https://www.ebay.com/help/policies/member-behavior-policies/ebays-intellectual-property-policy?id=4261
+- eBay — autorisations de marque : https://brandpermission.ebay.com/faqs
+- eBay — état des API (sandbox) : https://developer.ebay.com/support/api-status/sandbox
 - Claude — soumission : https://claude.com/docs/connectors/building/submission
 - Claude — checklist avant soumission : https://claude.com/docs/connectors/building/review-criteria
+- Claude — tests : https://claude.com/docs/connectors/building/testing
 - Claude — politique de l'annuaire : https://support.claude.com/en/articles/13145358-anthropic-software-directory-policy
