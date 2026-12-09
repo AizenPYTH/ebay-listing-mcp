@@ -8,6 +8,15 @@ Claude**.
 > La version locale (Claude Desktop / Claude Code sur ton PC) continue de fonctionner telle quelle.
 > Le travail du connecteur distant se fait sur la branche Git `connecteur-distant`.
 
+## État d'avancement
+
+- ✅ **Étape 1 (code) faite** : commande `serve-http`, OAuth pour Claude, connexion eBay par
+  redirection, un espace par vendeur, notifications de suppression de compte, plafond quotidien
+  par vendeur, pages publiques, `Dockerfile`, tests de bout en bout (contre un faux eBay).
+- ⏳ **Étape 2** : tes décisions (section 5).
+- ⏳ **Étapes 3 à 7** : hébergement, application eBay, tests réels, soumission → voir
+  [`deploiement.md`](deploiement.md).
+
 ---
 
 ## 1. Diagnostic : ce qui existe déjà

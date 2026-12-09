@@ -96,8 +96,9 @@ export function createRemoteApp(options: RemoteAppOptions): RemoteApp {
     })
     if (settings.publicUrl.protocol === 'https:') res.set('Strict-Transport-Security', 'max-age=31536000')
     const start = Date.now()
+    const path = req.path // capturé avant les sous-routeurs (qui raccourcissent req.path)
     res.on('finish', () => {
-      if (req.path !== '/healthz') log(`${req.method} ${req.path} ${res.statusCode} ${Date.now() - start}ms`)
+      if (path !== '/healthz') log(`${req.method} ${path} ${res.statusCode} ${Date.now() - start}ms`)
     })
     next()
   })

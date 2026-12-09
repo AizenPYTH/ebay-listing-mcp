@@ -1,0 +1,14 @@
+node_modules
+dist
+coverage
+data
+docs
+.git
+.env
+.env.*
+*.enc
+*.log
+config.local.json
+deploy
+**/.env
+**/.env.*

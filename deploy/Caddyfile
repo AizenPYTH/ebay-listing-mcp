@@ -1,0 +1,5 @@
+# HTTPS automatique pour ton domaine (variable DOMAIN du fichier .env), puis relais vers le connecteur.
+{$DOMAIN} {
+	encode gzip
+	reverse_proxy app:8080
+}
