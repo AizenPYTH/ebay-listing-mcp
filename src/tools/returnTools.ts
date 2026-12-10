@@ -8,7 +8,15 @@
 import { randomBytes } from 'node:crypto'
 import { z } from 'zod'
 import { EbayApiError, UserInputError, errorMessage } from '../errors.js'
-import { getOrdersByIds, matchOrder, orderCandidates, searchOpenReturns, type OrderSummary, type ReturnRequest } from '../ebay/returns.js'
+import {
+  getOrdersByIds,
+  legacyItemTransactionId,
+  matchOrder,
+  orderCandidates,
+  searchOpenReturns,
+  type OrderSummary,
+  type ReturnRequest
+} from '../ebay/returns.js'
 import type { Deps } from '../listings/deps.js'
 import { BoxtalClient, BoxtalError } from '../returns/boxtal.js'
 import type { LabelRecord, ReturnDesk } from '../returns/desk.js'
@@ -79,8 +87,12 @@ async function findReturn(deps: Deps, returnId: string): Promise<ReturnRequest> 
 }
 
 async function findOrder(deps: Deps, request: ReturnRequest): Promise<OrderSummary> {
-  const orders = await ebayCall(() => getOrdersByIds(deps.ctx, orderCandidates(request)))
-  const order = matchOrder(orders, request)
+  let order = matchOrder(await ebayCall(() => getOrdersByIds(deps.ctx, orderCandidates(request))), request)
+  const legacy = legacyItemTransactionId(request)
+  if (!order && legacy) {
+    // Format ancien, essayé à part : un identifiant refusé ne doit pas faire échouer la recherche principale.
+    order = matchOrder(await getOrdersByIds(deps.ctx, [legacy]).catch(() => []), request)
+  }
   if (!order) throw new UserInputError(`Commande du retour ${request.returnId} introuvable chez eBay (commande ${request.orderId ?? '?'}).`)
   return order
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { mapReturn, matchOrder, orderCandidates, type OrderSummary } from '../ebay/returns.js'
+import { legacyItemTransactionId, mapReturn, matchOrder, orderCandidates, type OrderSummary } from '../ebay/returns.js'
 import { buildOrderPayload, parseBoxtalError, parseOrderResult } from './boxtal.js'
 import { returnSettingsSchema, type ReturnSettings } from './settings.js'
 import { buildReturnShipment } from './shipment.js'
@@ -30,7 +30,8 @@ describe('retours : conversion et lecture', () => {
       creationInfo: { item: { itemId: '9', transactionId: '7' }, reason: 'DEFECTIVE_ITEM', comments: { content: 'cassé' }, creationDate: { value: '2026-12-01' } }
     })
     expect(r).toMatchObject({ returnId: '5000000001', itemId: '9', transactionId: '7', reason: 'DEFECTIVE_ITEM', comments: 'cassé', createdAt: '2026-12-01' })
-    expect(orderCandidates(r)).toEqual(['12-1', '9-7'])
+    expect(orderCandidates(r)).toEqual(['12-1'])
+    expect(legacyItemTransactionId(r)).toBe('9-7')
     expect(matchOrder([{ ...order('06'), orderId: 'autre', legacyOrderId: '9-7' }], r)?.orderId).toBe('autre')
   })
 

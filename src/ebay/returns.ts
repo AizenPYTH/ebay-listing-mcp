@@ -193,15 +193,18 @@ export async function getOrdersByIds(ctx: EbayContext, ids: Array<string | null 
   return (data?.orders ?? []).map(mapOrder)
 }
 
-/** Identifiants possibles de la commande d'un retour (le legacy « objet-transaction » en dernier recours). */
+/** Identifiants de la commande d'un retour, tels que la Post-Order API les donne (comme EBAY MANAGER). */
 export function orderCandidates(r: ReturnRequest): string[] {
-  const ids = [r.orderId, r.legacyOrderId]
-  if (r.itemId && r.transactionId) ids.push(`${r.itemId}-${r.transactionId}`)
-  return [...new Set(ids.filter((id): id is string => Boolean(id)))]
+  return [...new Set([r.orderId, r.legacyOrderId].filter((id): id is string => Boolean(id)))]
+}
+
+/** Dernier recours, essayé seul : l'ancien format « objet-transaction ». */
+export function legacyItemTransactionId(r: ReturnRequest): string | null {
+  return r.itemId && r.transactionId ? `${r.itemId}-${r.transactionId}` : null
 }
 
 export function matchOrder(orders: OrderSummary[], r: ReturnRequest): OrderSummary | null {
-  const ids = new Set(orderCandidates(r))
+  const ids = new Set([...orderCandidates(r), legacyItemTransactionId(r)].filter((id): id is string => Boolean(id)))
   return (
     orders.find((o) => ids.has(o.orderId) || (o.legacyOrderId !== null && ids.has(o.legacyOrderId))) ??
     (r.itemId ? orders.find((o) => o.lines.some((l) => l.itemId === r.itemId)) : undefined) ??
