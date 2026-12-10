@@ -52,13 +52,22 @@ export function consentPage(settings: RemoteSettings, pending: PendingAuthorizat
     'Autoriser l’accès',
     `<h1>Connecter ton compte eBay</h1>
 <div class="card">
-<p><strong>${client}</strong> demande à utiliser <strong>${escapeHtml(settings.serviceName)}</strong> pour :</p>
+${
+  pending.perso
+    ? `<p><strong>${client}</strong> demande à utiliser le connecteur privé <strong>${escapeHtml(settings.serviceName)} — messages</strong> pour :</p>
+<ul>
+<li>lire tes conversations eBay avec les acheteurs et les annonces concernées ;</li>
+<li>répondre à un acheteur — <strong>uniquement après ta confirmation</strong> du texte exact dans la conversation.</li>
+</ul>
+<p>Réservé au compte eBay du propriétaire du service. Aucun accès à tes paiements ou coordonnées bancaires. Tu pourras retirer l’accès à tout moment.</p>`
+    : `<p><strong>${client}</strong> demande à utiliser <strong>${escapeHtml(settings.serviceName)}</strong> pour :</p>
 <ul>
 <li>lire tes annonces en ligne, tes catégories et tes politiques vendeur ;</li>
 <li>créer des annonces et modifier tes annonces en ligne (titre, description, prix, quantité, photos, caractéristiques) —
 <strong>uniquement après ta confirmation</strong> d’un aperçu dans la conversation.</li>
 </ul>
-<p>Aucun accès à tes commandes, messages, paiements ou coordonnées bancaires. Tu pourras retirer l’accès à tout moment.</p>
+<p>Aucun accès à tes commandes, messages, paiements ou coordonnées bancaires. Tu pourras retirer l’accès à tout moment.</p>`
+}
 <p>Étape suivante : connexion sur le site officiel d’eBay. Ton mot de passe eBay n’est jamais transmis à ce service.</p>
 <form method="post" action="/consent">
 <input type="hidden" name="pending" value="${escapeHtml(pending.id)}">

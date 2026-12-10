@@ -29,6 +29,8 @@ import type { SharedStore } from '../storage/docStore.js'
 import { isAllowedRedirect, type RemoteSettings } from './settings.js'
 
 export const SCOPE = 'annonces'
+/** Connecteur privé : messagerie acheteurs (ressource /perso/mcp). */
+export const PERSO_SCOPE = 'messages'
 const CODE_TTL_MS = 5 * 60_000
 const PENDING_TTL_MS = 15 * 60_000
 
@@ -38,6 +40,11 @@ export function randomToken(): string {
 
 export function hashToken(token: string): string {
   return createHash('sha256').update(token).digest('hex')
+}
+
+function sameResource(a: URL, b: URL): boolean {
+  const norm = (u: string) => u.replace(/#.*$/, '').replace(/\/$/, '')
+  return norm(a.href) === norm(b.href)
 }
 
 export function safeEqual(a: string, b: string): boolean {
@@ -56,6 +63,8 @@ export interface PendingAuthorization {
   state?: string
   codeChallenge: string
   scopes: string[]
+  /** Demande pour le connecteur privé « messages » (/perso/mcp) plutôt que pour ListingFlow (/mcp). */
+  perso?: boolean
   expiresAt: number
 }
 
@@ -65,6 +74,7 @@ interface IssuedCode {
   codeChallenge: string
   redirectUri: string
   scopes: string[]
+  perso?: boolean
   expiresAt: number
 }
 
@@ -72,6 +82,7 @@ interface AccessGrant {
   clientId: string
   sellerId: string
   scopes: string[]
+  perso?: boolean
   expiresAt: number
 }
 
@@ -153,8 +164,8 @@ export class EbayOAuthProvider implements OAuthServerProvider {
   // --- Étape 1 : /authorize → page de consentement --------------------------------------------
 
   async authorize(client: OAuthClientInformationFull, params: AuthorizationParams, res: Response): Promise<void> {
-    this.checkResource(params.resource)
-    const scopes = this.checkScopes(params.scopes)
+    const perso = this.isPersoRequest(params.resource, params.scopes)
+    const scopes = this.checkScopes(params.scopes, perso)
     const pending: PendingAuthorization = {
       id: randomToken(),
       csrf: randomToken(),
@@ -164,6 +175,7 @@ export class EbayOAuthProvider implements OAuthServerProvider {
       state: params.state,
       codeChallenge: params.codeChallenge,
       scopes,
+      ...(perso ? { perso: true } : {}),
       expiresAt: this.now() + PENDING_TTL_MS
     }
     await this.store.put(S.pending, hashToken(pending.id), pending, { ttlMs: PENDING_TTL_MS })
@@ -212,6 +224,7 @@ export class EbayOAuthProvider implements OAuthServerProvider {
       codeChallenge: pending.codeChallenge,
       redirectUri: pending.redirectUri,
       scopes: pending.scopes,
+      ...(pending.perso ? { perso: true } : {}),
       expiresAt: this.now() + CODE_TTL_MS
     }
     await this.store.put(S.codes, hashToken(code), entry, { ttlMs: CODE_TTL_MS, owner: sellerId })
@@ -244,8 +257,8 @@ export class EbayOAuthProvider implements OAuthServerProvider {
     if (redirectUri !== undefined && redirectUri !== entry.redirectUri) {
       throw new InvalidGrantError('redirect_uri does not match the authorization request')
     }
-    this.checkResource(resource)
-    return this.issueTokens(client.client_id, entry.sellerId, entry.scopes)
+    this.checkResource(resource, entry.perso === true)
+    return this.issueTokens(client.client_id, entry.sellerId, entry.scopes, entry.perso === true)
   }
 
   async exchangeRefreshToken(
@@ -254,10 +267,10 @@ export class EbayOAuthProvider implements OAuthServerProvider {
     scopes?: string[],
     resource?: URL
   ): Promise<OAuthTokens> {
-    this.checkResource(resource)
     const key = tokenKey(refreshToken)
     const grant = key ? await this.store.get<RefreshGrant>(S.refresh, key) : null
     if (!key || !grant || grant.clientId !== client.client_id) throw new InvalidGrantError('Invalid refresh token')
+    this.checkResource(resource, grant.perso === true)
     // Rotation : l'ancien jeton ne sert qu'une fois (retrait atomique : deux demandes simultanées
     // ne peuvent pas l'utiliser toutes les deux).
     if (!(await this.store.take<RefreshGrant>(S.refresh, key))) throw new InvalidGrantError('Invalid refresh token')
@@ -267,17 +280,18 @@ export class EbayOAuthProvider implements OAuthServerProvider {
     }
     const requested = scopes?.length ? scopes : grant.scopes
     if (requested.some((s) => !grant.scopes.includes(s))) throw new InvalidScopeError('Scope was not originally granted')
-    return this.issueTokens(client.client_id, grant.sellerId, requested)
+    return this.issueTokens(client.client_id, grant.sellerId, requested, grant.perso === true)
   }
 
-  private async issueTokens(clientId: string, sellerId: string, scopes: string[]): Promise<OAuthTokens> {
+  private async issueTokens(clientId: string, sellerId: string, scopes: string[], perso: boolean): Promise<OAuthTokens> {
     const now = this.now()
     const accessToken = randomToken()
     const refreshToken = randomToken()
     const ttl = this.settings.accessTokenTtlSeconds
     const refreshTtlMs = this.settings.refreshTokenTtlDays * 86_400_000
-    const access: AccessGrant = { clientId, sellerId, scopes, expiresAt: now + ttl * 1000 }
-    const grant: RefreshGrant = { clientId, sellerId, scopes, createdAt: now, expiresAt: now + refreshTtlMs }
+    const flag = perso ? { perso: true } : {}
+    const access: AccessGrant = { clientId, sellerId, scopes, ...flag, expiresAt: now + ttl * 1000 }
+    const grant: RefreshGrant = { clientId, sellerId, scopes, ...flag, createdAt: now, expiresAt: now + refreshTtlMs }
     await this.store.put(S.access, hashToken(accessToken), access, { ttlMs: ttl * 1000, owner: sellerId })
     await this.store.put(S.refresh, hashToken(refreshToken), grant, { ttlMs: refreshTtlMs, owner: sellerId })
     return { access_token: accessToken, token_type: 'Bearer', expires_in: ttl, refresh_token: refreshToken, scope: scopes.join(' ') }
@@ -294,7 +308,7 @@ export class EbayOAuthProvider implements OAuthServerProvider {
       clientId: grant.clientId,
       scopes: grant.scopes,
       expiresAt: Math.floor(grant.expiresAt / 1000),
-      resource: this.settings.mcpUrl,
+      resource: grant.perso ? this.settings.persoMcpUrl : this.settings.mcpUrl,
       extra: { sellerId: grant.sellerId }
     }
   }
@@ -315,16 +329,31 @@ export class EbayOAuthProvider implements OAuthServerProvider {
 
   // --- Contrôles ------------------------------------------------------------------------------
 
-  private checkResource(resource: URL | undefined): void {
+  /**
+   * Ressource visée : /perso/mcp (connecteur privé) ou /mcp (ListingFlow). Sans paramètre
+   * « resource », la portée « messages » désigne le connecteur privé.
+   */
+  private isPersoRequest(resource: URL | undefined, scopes: string[] | undefined): boolean {
+    if (!resource) return (scopes ?? []).includes(PERSO_SCOPE)
+    if (sameResource(resource, this.settings.persoMcpUrl)) return true
+    if (sameResource(resource, this.settings.mcpUrl)) return false
+    throw new InvalidTargetError(`Unknown resource: ${encodeURI(resource.href)}`)
+  }
+
+  private checkResource(resource: URL | undefined, perso: boolean): void {
     if (!resource) return
-    const norm = (u: string) => u.replace(/#.*$/, '').replace(/\/$/, '')
-    if (norm(resource.href) !== norm(this.settings.mcpUrl.href)) {
+    if (!sameResource(resource, perso ? this.settings.persoMcpUrl : this.settings.mcpUrl)) {
       throw new InvalidTargetError(`Unknown resource: ${encodeURI(resource.href)}`)
     }
   }
 
-  private checkScopes(requested: string[] | undefined): string[] {
+  private checkScopes(requested: string[] | undefined, perso: boolean): string[] {
     const asked = (requested ?? []).filter((s) => s !== 'offline_access')
+    if (perso) {
+      // Connecteur privé : une seule portée ; « annonces » (portée générale du serveur) est tolérée.
+      if (asked.some((s) => s !== PERSO_SCOPE && s !== SCOPE)) throw new InvalidScopeError(`Unknown scope. Available scope: ${PERSO_SCOPE}`)
+      return [PERSO_SCOPE]
+    }
     if (asked.some((s) => s !== SCOPE)) throw new InvalidScopeError(`Unknown scope. Available scope: ${SCOPE}`)
     return [SCOPE]
   }

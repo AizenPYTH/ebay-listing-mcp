@@ -22,6 +22,7 @@ export type RestFamily =
   | 'commerce.identity'
   | 'developer.analytics'
   | 'commerce.media'
+  | 'commerce.message'
 
 export interface EbayContext {
   readonly sellerId: string

@@ -260,6 +260,7 @@ Elle ne tourne que sur la **production** de chaque projet Vercel, jamais sur les
 | `REFRESH_TOKEN_TTL_DAYS` | non | durée d'un jeton de renouvellement Claude | `60` |
 | `ALLOWED_REDIRECT_URIS` | non | autres adresses de retour OAuth autorisées (https) | Claude uniquement |
 | `ALLOW_LOOPBACK_REDIRECTS` | non | `false` pour refuser les clients locaux (Claude Code, MCP Inspector) | `true` |
+| `PERSO_EBAY_USERNAME` | non | pseudo(s) eBay autorisés sur le connecteur privé « messages » (`/perso/mcp`), séparés par des virgules | vide = connecteur privé fermé |
 
 Ne **pas** définir `EBAY_FULFILLMENT_POLICY_ID`, `EBAY_RETURN_POLICY_ID`, etc. : en ligne, les
 politiques par défaut sont ignorées volontairement (elles n'appartiennent qu'à un vendeur).
@@ -326,3 +327,16 @@ MCP Inspector) **acceptés** (réglage par défaut, rien à faire).
 | `DATABASE_URL` | Neon → réinitialiser le mot de passe ; mettre la nouvelle chaîne dans Vercel ; Redeploy |
 | `EBAY_MCP_TOKEN_KEY` | en générer une nouvelle (section 3) ; Redeploy ; tous les vendeurs se reconnectent |
 | `CRON_SECRET`, `EBAY_VERIFICATION_TOKEN` | en générer un nouveau ; mettre à jour Vercel (et eBay pour le second) ; Redeploy |
+
+## Connecteur privé « messages » (`/perso/mcp`)
+
+Connecteur personnel, séparé de ListingFlow : 3 outils pour la messagerie eBay avec les acheteurs
+(`messages_a_traiter`, `lire_conversation`, `repondre_message` en deux temps). Il n'est ouvert
+qu'aux comptes eBay listés dans `PERSO_EBAY_USERNAME` (tout autre compte voit une page de refus).
+
+- Adresse à donner à Claude ou ChatGPT : `https://listingflow.fr/perso/mcp`.
+- À la connexion, eBay demande en plus l'autorisation « messages » (`commerce.message`). Cette
+  connexion eBay est rangée à part : reconnecter ListingFlow ne la remplace pas.
+- ChatGPT : son adresse de retour est propre à chaque connecteur ; ajouter celle du connecteur
+  privé dans `ALLOWED_REDIRECT_URIS` (séparée par une virgule), puis redéployer.
+- ListingFlow (`/mcp`) n'est pas modifié : mêmes 12 outils, mêmes autorisations eBay.

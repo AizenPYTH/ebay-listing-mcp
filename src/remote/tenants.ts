@@ -28,6 +28,14 @@ export function sellerIdFor(environment: EbayEnvironment, ebayUserId: string): s
   return `u${createHash('sha256').update(`${environment}:${ebayUserId}`).digest('hex').slice(0, 40)}`
 }
 
+/**
+ * Espace du connecteur privé « messages » d'un vendeur : séparé de son espace ListingFlow (sa propre
+ * connexion eBay, avec l'autorisation messagerie), pour qu'une reconnexion de l'un ne casse pas l'autre.
+ */
+export function persoIdFor(sellerId: string): string {
+  return `m${sellerId.slice(1)}`
+}
+
 export interface SellerProfile {
   ebayUserId: string
   username: string | null

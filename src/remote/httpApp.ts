@@ -1,6 +1,8 @@
 /**
  * Application HTTP du connecteur en ligne :
  *  - /mcp : point MCP (Streamable HTTP, sans session), protégé par jeton ;
+ *  - /perso/mcp : connecteur privé « messages » (messagerie acheteurs), réservé aux comptes eBay de
+ *    PERSO_EBAY_USERNAME, avec sa propre connexion eBay (autorisation messagerie en plus) ;
  *  - /authorize, /token, /register, /revoke, /.well-known/… : serveur OAuth pour Claude (SDK MCP) ;
  *  - /consent, /ebay/callback : consentement puis connexion eBay du vendeur ;
  *  - /ebay/account-deletion : notifications eBay de suppression de compte ;
@@ -14,22 +16,23 @@ import { randomBytes } from 'node:crypto'
 import express, { type NextFunction, type Request, type Response } from 'express'
 import { mcpAuthRouter, getOAuthProtectedResourceMetadataUrl } from '@modelcontextprotocol/sdk/server/auth/router.js'
 import { requireBearerAuth } from '@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js'
+import { metadataHandler } from '@modelcontextprotocol/sdk/server/auth/handlers/metadata.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import type { LoadedConfig } from '../config.js'
 import { tradingUsage } from '../core/callBudget.js'
 import { redactor as sharedRedactor } from '../core/redact.js'
 import { EbayApiError, EbayRateLimitError, errorMessage, NotLoggedInError, UserInputError } from '../errors.js'
-import { buildConsentUrl, exchangeCode, fetchIdentity, requestAppToken } from '../ebay/oauth.js'
+import { buildConsentUrl, exchangeCode, fetchIdentity, PERSO_SCOPES, requestAppToken, USER_SCOPES } from '../ebay/oauth.js'
 import { setLocalPicturesAllowed } from '../ebay/pictures.js'
 import type { TokenStore } from '../ebay/tokenStore.js'
-import { createMcpServer } from '../server.js'
+import { createMcpServer, createPersoMcpServer } from '../server.js'
 import { challengeResponse, EbaySignatureVerifier, parseDeletionNotification } from './accountDeletion.js'
-import { EbayOAuthProvider, SCOPE, type PendingAuthorization } from './oauthProvider.js'
+import { EbayOAuthProvider, PERSO_SCOPE, SCOPE, type PendingAuthorization } from './oauthProvider.js'
 import { consentPage, documentationPage, homePage, legalNoticePage, messagePage, photoUploadPage, privacyPage, supportPage, termsPage } from './pages.js'
 import { LotUnavailableError, PhotoLots } from './photoLots.js'
 import QRCode from 'qrcode'
-import type { RemoteSettings } from './settings.js'
-import { sellerIdFor, Tenants } from './tenants.js'
+import { isPersoOwner, type RemoteSettings } from './settings.js'
+import { persoIdFor, sellerIdFor, Tenants } from './tenants.js'
 import type { SharedStore } from '../storage/docStore.js'
 import { safeEqual } from './oauthProvider.js'
 
@@ -156,7 +159,7 @@ export function createRemoteApp(options: RemoteAppOptions): RemoteApp {
   server.get('/support', (_req, res) => sendHtml(res, 200, supportPage(settings)))
   server.get('/mentions-legales', (_req, res) => sendHtml(res, 200, legalNoticePage(settings)))
   server.get('/robots.txt', (_req, res) => {
-    res.type('text/plain').send('User-agent: *\nDisallow: /authorize\nDisallow: /consent\nDisallow: /ebay/\n')
+    res.type('text/plain').send('User-agent: *\nDisallow: /authorize\nDisallow: /consent\nDisallow: /ebay/\nDisallow: /perso/\n')
   })
 
   // --- OAuth pour Claude (SDK MCP : métadonnées, DCR, PKCE, jetons, révocation) -----------------
@@ -170,6 +173,16 @@ export function createRemoteApp(options: RemoteAppOptions): RemoteApp {
       resourceName: settings.serviceName,
       // Pas d'expiration du secret client : Claude garde son enregistrement ; les jetons, eux, tournent.
       clientRegistrationOptions: { clientSecretExpirySeconds: 0 }
+    })
+  )
+  // Connecteur privé : même serveur d'autorisation, ressource et portée distinctes.
+  server.use(
+    '/.well-known/oauth-protected-resource/perso/mcp',
+    metadataHandler({
+      resource: settings.persoMcpUrl.href,
+      authorization_servers: [settings.publicUrl.href],
+      scopes_supported: [PERSO_SCOPE],
+      resource_name: `${settings.serviceName} — messages (privé)`
     })
   )
 
@@ -193,7 +206,8 @@ export function createRemoteApp(options: RemoteAppOptions): RemoteApp {
       redirectBack(res, pending, { error: 'access_denied', error_description: 'Access denied by the seller' })
       return
     }
-    res.redirect(302, buildConsentUrl(env, app, await provider.startEbayLogin(pending)))
+    // Connecteur privé : autorisation eBay « messagerie » en plus.
+    res.redirect(302, buildConsentUrl(env, app, await provider.startEbayLogin(pending), pending.perso ? PERSO_SCOPES : USER_SCOPES))
   })
 
   server.get('/ebay/callback', async (req, res) => {
@@ -204,6 +218,19 @@ export function createRemoteApp(options: RemoteAppOptions): RemoteApp {
     }
     const code = typeof req.query.code === 'string' ? req.query.code : ''
     if (!code) {
+      if (pending.perso && req.query.error === 'invalid_scope') {
+        log('[connexion eBay] autorisation messagerie (commerce.message) refusée par eBay pour cette application')
+        sendHtml(
+          res,
+          400,
+          messagePage(
+            settings,
+            'Autorisation messagerie refusée par eBay',
+            'eBay refuse l’autorisation « messages » pour cette application. Elle doit être activée pour l’application dans le portail développeur eBay (scope commerce.message).'
+          )
+        )
+        return
+      }
       redirectBack(res, pending, { error: 'access_denied', error_description: 'eBay sign-in declined or cancelled' })
       return
     }
@@ -211,7 +238,23 @@ export function createRemoteApp(options: RemoteAppOptions): RemoteApp {
       const tokens = await exchangeCode(fetchImpl, env, app, code)
       if (!tokens.refreshToken) throw new Error('eBay n’a pas fourni de jeton de renouvellement.')
       const identity = await fetchIdentity(fetchImpl, env, tokens.accessToken)
-      const sellerId = sellerIdFor(env, identity.userId)
+      if (pending.perso && !isPersoOwner(settings, identity.username)) {
+        log('[connexion eBay] connecteur privé : compte eBay non autorisé')
+        sendHtml(
+          res,
+          403,
+          messagePage(
+            settings,
+            'Connecteur privé',
+            settings.persoEbayUsers.length
+              ? `Ce connecteur est réservé au compte eBay de son propriétaire. Compte connecté : ${identity.username ?? 'inconnu'}.`
+              : `Ce connecteur privé n’est pas encore activé (variable PERSO_EBAY_USERNAME absente). Compte connecté : ${identity.username ?? 'inconnu'}.`
+          )
+        )
+        return
+      }
+      // Connecteur privé : connexion eBay rangée à part (elle a l'autorisation messagerie en plus).
+      const sellerId = pending.perso ? persoIdFor(sellerIdFor(env, identity.userId)) : sellerIdFor(env, identity.userId)
       await tokenStore.save(sellerId, {
         environment: env,
         refreshToken: tokens.refreshToken,
@@ -278,23 +321,42 @@ export function createRemoteApp(options: RemoteAppOptions): RemoteApp {
       return
     }
     const sellerId = sellerIdFor(env, notification.userId)
-    await provider.revokeSeller(sellerId)
-    const existed = await tenants.deleteSeller(sellerId)
+    let existed = false
+    for (const id of [sellerId, persoIdFor(sellerId)]) {
+      await provider.revokeSeller(id)
+      if (await tenants.deleteSeller(id)) existed = true
+    }
     log(`[suppression de compte] notification traitée (${existed ? 'données effacées' : 'aucune donnée'})`)
     res.status(204).end()
   })
 
-  // --- Point MCP ------------------------------------------------------------------------------
+  // --- Points MCP (ListingFlow et connecteur privé) ----------------------------------------------
   const bearer = requireBearerAuth({
     verifier: provider,
     requiredScopes: [SCOPE],
     resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(settings.mcpUrl),
     expectedResource: settings.mcpUrl
   })
+  const persoBearer = requireBearerAuth({
+    verifier: provider,
+    requiredScopes: [PERSO_SCOPE],
+    resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(settings.persoMcpUrl),
+    expectedResource: settings.persoMcpUrl
+  })
 
-  // Vercel refuse les requêtes de plus de 4,5 Mo : limite à 4 Mo (photos par adresse, jamais en fichier).
+  // Connecteur privé : le compte eBay doit toujours figurer dans PERSO_EBAY_USERNAME (vérifié au plus toutes les 5 minutes).
+  const persoChecks = new Map<string, { ok: boolean; at: number }>()
+  const persoAllowed = async (persoId: string): Promise<boolean> => {
+    const cached = persoChecks.get(persoId)
+    if (cached && now() - cached.at < 5 * 60_000) return cached.ok
+    const profile = await tenants.loadProfile(persoId)
+    const ok = isPersoOwner(settings, profile?.username)
+    persoChecks.set(persoId, { ok, at: now() })
+    return ok
+  }
+
   let lastEviction = 0
-  server.post('/mcp', bearer, express.json({ limit: '4mb' }), async (req, res) => {
+  const handleMcp = (perso: boolean) => async (req: Request, res: Response) => {
     const sellerId = req.auth?.extra?.sellerId
     if (typeof sellerId !== 'string') {
       res.status(401).json({ error: 'invalid_token' })
@@ -305,9 +367,15 @@ export function createRemoteApp(options: RemoteAppOptions): RemoteApp {
       void tenants.evictIdle()
     }
     try {
+      if (perso && !(await persoAllowed(sellerId))) {
+        res.status(403).json({ jsonrpc: '2.0', error: { code: -32001, message: 'Connecteur privé : compte eBay non autorisé.' }, id: null })
+        return
+      }
       await tenants.touch(sellerId).catch((err: unknown) => log(`[activité] ${safe(errorMessage(err))}`))
       const tenant = await tenants.get(sellerId)
-      const { server: mcp } = createMcpServer(async () => tenant.deps, tenant.redactor, { photoLinks: true })
+      const { server: mcp } = perso
+        ? createPersoMcpServer(async () => tenant.deps, tenant.redactor)
+        : createMcpServer(async () => tenant.deps, tenant.redactor, { photoLinks: true })
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })
       res.on('close', () => {
         void transport.close()
@@ -316,12 +384,16 @@ export function createRemoteApp(options: RemoteAppOptions): RemoteApp {
       await mcp.connect(transport)
       await transport.handleRequest(req, res, req.body)
     } catch (err) {
-      log(`[mcp] ${safe(errorMessage(err))}`)
+      log(`[mcp${perso ? ' perso' : ''}] ${safe(errorMessage(err))}`)
       if (!res.headersSent) {
         res.status(500).json({ jsonrpc: '2.0', error: { code: -32603, message: 'Le serveur n’a pas pu traiter la demande. Réessaie dans un instant.' }, id: null })
       }
     }
-  })
+  }
+
+  // Vercel refuse les requêtes de plus de 4,5 Mo : limite à 4 Mo (photos par adresse, jamais en fichier).
+  server.post('/mcp', bearer, express.json({ limit: '4mb' }), handleMcp(false))
+  server.post('/perso/mcp', persoBearer, express.json({ limit: '1mb' }), handleMcp(true))
 
   // --- Envoi de photos en lot ---------------------------------------------------------------------
   // Le secret est dans le fragment de l'adresse (#…) : jamais dans le chemin, donc jamais dans les journaux.
@@ -436,8 +508,10 @@ export function createRemoteApp(options: RemoteAppOptions): RemoteApp {
   const methodNotAllowed = (_req: Request, res: Response) => {
     res.status(405).set('Allow', 'POST').json({ jsonrpc: '2.0', error: { code: -32000, message: 'Méthode non autorisée (utilise POST).' }, id: null })
   }
-  server.get('/mcp', methodNotAllowed)
-  server.delete('/mcp', methodNotAllowed)
+  for (const path of ['/mcp', '/perso/mcp']) {
+    server.get(path, methodNotAllowed)
+    server.delete(path, methodNotAllowed)
+  }
 
   // Erreurs non prévues : message utile, jamais de pile ni de secret.
   server.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {

@@ -13,6 +13,10 @@ export interface RemoteSettings {
   publicUrl: URL
   /** Adresse du point MCP (publicUrl + /mcp) : c'est elle qu'on donne à Claude. */
   mcpUrl: URL
+  /** Connecteur privé « messages » (publicUrl + /perso/mcp), réservé aux comptes eBay de persoEbayUsers. */
+  persoMcpUrl: URL
+  /** Pseudos eBay (en minuscules) autorisés sur le connecteur privé ; vide = connecteur privé fermé. */
+  persoEbayUsers: string[]
   port: number
   host: string
   /** Adresses de retour OAuth exactes acceptées à l'enregistrement d'un client (en plus du local). */
@@ -139,6 +143,11 @@ export function loadRemoteSettings(env: NodeJS.ProcessEnv = process.env): Remote
   return {
     publicUrl,
     mcpUrl: new URL('/mcp', publicUrl),
+    persoMcpUrl: new URL('/perso/mcp', publicUrl),
+    persoEbayUsers: (env.PERSO_EBAY_USERNAME ?? '')
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean),
     port: intVar(env, 'PORT', 8080, 1, 65535),
     host: env.HOST?.trim() || '0.0.0.0',
     allowedRedirectUris: [...CLAUDE_CALLBACKS, ...extra],
@@ -172,6 +181,12 @@ export function isLoopbackRedirect(uri: string): boolean {
   } catch {
     return false
   }
+}
+
+/** Le compte eBay connecté a-t-il droit au connecteur privé ? (pseudo, sans tenir compte des majuscules) */
+export function isPersoOwner(settings: RemoteSettings, username: string | null | undefined): boolean {
+  const name = username?.trim().toLowerCase()
+  return Boolean(name) && settings.persoEbayUsers.includes(name as string)
 }
 
 export function isAllowedRedirect(settings: RemoteSettings, uri: string): boolean {

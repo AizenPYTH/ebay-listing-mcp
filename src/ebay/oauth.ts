@@ -18,6 +18,10 @@ export const USER_SCOPES = [
 
 export const APP_SCOPE = 'https://api.ebay.com/oauth/api_scope'
 
+/** Messagerie acheteurs (Commerce Message API) : demandée seulement par le connecteur privé. */
+export const MESSAGE_SCOPE = 'https://api.ebay.com/oauth/api_scope/commerce.message'
+export const PERSO_SCOPES = [...USER_SCOPES, MESSAGE_SCOPE] as const
+
 export interface TokenResponse {
   accessToken: string
   expiresAt: number
@@ -40,12 +44,17 @@ export function newState(): string {
   return randomBytes(24).toString('hex')
 }
 
-export function buildConsentUrl(env: EbayEnvironment, app: AppCredentials, state: string): string {
+export function buildConsentUrl(
+  env: EbayEnvironment,
+  app: AppCredentials,
+  state: string,
+  scopes: readonly string[] = USER_SCOPES
+): string {
   const url = new URL(`${authBaseUrl(env)}/oauth2/authorize`)
   url.searchParams.set('client_id', app.clientId)
   url.searchParams.set('response_type', 'code')
   url.searchParams.set('redirect_uri', app.ruName)
-  url.searchParams.set('scope', USER_SCOPES.join(' '))
+  url.searchParams.set('scope', scopes.join(' '))
   url.searchParams.set('state', state)
   url.searchParams.set('prompt', 'login')
   return url.toString()
