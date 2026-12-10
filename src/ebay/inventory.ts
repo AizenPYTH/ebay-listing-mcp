@@ -121,12 +121,23 @@ export async function bulkGetInventoryItems(ctx: EbayContext, skus: string[]): P
   assertBulkSize('bulk_get_inventory_item', skus.length)
   const out = new Map<string, InventoryItem | null>()
   if (!skus.length) return out
-  const data = await restRequest<{ responses?: Array<BulkStatus & { inventoryItem?: InventoryItem }> }>(
-    ctx,
-    'POST',
-    '/sell/inventory/v1/bulk_get_inventory_item',
-    { family: 'sell.inventory', body: { requests: skus.map((sku) => ({ sku })) } }
-  )
+  let data: { responses?: Array<BulkStatus & { inventoryItem?: InventoryItem }> } | null
+  try {
+    data = await restRequest<{ responses?: Array<BulkStatus & { inventoryItem?: InventoryItem }> }>(
+      ctx,
+      'POST',
+      '/sell/inventory/v1/bulk_get_inventory_item',
+      { family: 'sell.inventory', body: { requests: skus.map((sku) => ({ sku })) } }
+    )
+  } catch (err) {
+    // Lecture groupée refusée par eBay sans motif (HTTP 400 sans liste d'erreurs) : lecture une par une.
+    if (!(err instanceof EbayApiError) || err instanceof EbayRateLimitError || err.status !== 400 || err.code !== undefined) throw err
+    for (const sku of skus) {
+      const item = await getInventoryItem(ctx, sku)
+      out.set(sku, item ? { ...item, sku } : null)
+    }
+    return out
+  }
   for (const sku of skus) out.set(sku, null)
   for (const r of data?.responses ?? []) {
     if (r.sku && r.statusCode === 200 && r.inventoryItem) out.set(r.sku, { ...r.inventoryItem, sku: r.sku })

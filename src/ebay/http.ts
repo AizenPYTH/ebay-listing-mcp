@@ -71,15 +71,39 @@ export async function restRequest<T>(
 
   if (!response.ok) {
     if (options.notFoundAsNull && response.status === 404) return null
-    throwRestError(response.status, data, `${method} ${path.split('?')[0]}`)
+    throwRestError(response.status, data, `${method} ${path.split('?')[0]}`, rawDetail(response, text))
   }
   return (data ?? ({} as T)) as T
 }
 
+/**
+ * Réponse d'erreur eBay sans liste « errors » (rejet par la passerelle eBay, page HTML, format OAuth) :
+ * extrait court du corps et référence de la requête eBay, pour comprendre la cause. Jamais d'en-tête
+ * d'autorisation ni de jeton.
+ */
+export function rawDetail(response: Response, text: string): string {
+  let detail: string
+  try {
+    const parsed = JSON.parse(text) as Record<string, unknown>
+    detail = [parsed.error, parsed.error_description, parsed.message].filter((v) => typeof v === 'string' && v).join(' : ')
+  } catch {
+    detail = ''
+  }
+  if (!detail) detail = text.replace(/<[^>]*>/g, ' ')
+  detail = detail
+    .replace(/v\^1\.1#\S+/g, '[jeton masqué]')
+    .replace(/Bearer\s+\S+/gi, 'Bearer [masqué]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 200)
+  const ref = (response.headers.get('x-ebay-c-request-id') || response.headers.get('rlogid') || '').replace(/[^\w.:%-]/g, '').slice(0, 80)
+  return [detail, ref ? `réf. eBay ${ref}` : ''].filter(Boolean).join(' — ')
+}
+
 /** Erreur REST eBay : seul le message renvoyé par eBay est repris, jamais les en-têtes ni le jeton. */
-function throwRestError(status: number, data: RestErrorPayload | null, label: string): never {
+function throwRestError(status: number, data: RestErrorPayload | null, label: string, detail = ''): never {
   const first = data?.errors?.[0]
-  const message = first?.longMessage || first?.message || `Erreur eBay (HTTP ${status}) sur ${label}`
+  const message = first?.longMessage || first?.message || `Erreur eBay (HTTP ${status}) sur ${label}${detail ? ` : ${detail}` : ''}`
   const code = first?.errorId !== undefined ? String(first.errorId) : undefined
   if (status === 429 || code === '2001' || isRateLimitText(message)) {
     throw new EbayRateLimitError(`Limite d'appels eBay atteinte : ${message}`, status, code)
@@ -144,7 +168,7 @@ export async function mediaRequest(
       data = null
     }
   }
-  if (!response.ok) throwRestError(response.status, data, `Media API ${method} ${path}`)
+  if (!response.ok) throwRestError(response.status, data, `Media API ${method} ${path}`, rawDetail(response, text))
   return { data: data ?? {}, location: response.headers.get('location') }
 }
 

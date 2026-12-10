@@ -7,7 +7,7 @@ import { FakeEbay, itemXml, testContext, tradingFailure, tradingOk, USER_TOKEN }
 import { mergeSpecifics, validateSpecifics, type AspectDefinition } from './aspects.js'
 import { resolveCondition } from './condition.js'
 import { restRequest, tradingCall } from './http.js'
-import { bulkUpdatePriceQuantity, inventoryItemPayload, offerUpdatePayload } from './inventory.js'
+import { bulkGetInventoryItems, bulkUpdatePriceQuantity, inventoryItemPayload, offerUpdatePayload } from './inventory.js'
 import { classifyPicture, detectImageType, uploadExternalPicture, uploadLocalPicture } from './pictures.js'
 import { buildReviseItemXml, getItem, parseActivePage, reviseInventoryStatus } from './trading.js'
 
@@ -197,6 +197,41 @@ describe('photos', () => {
     const fakeJpeg = join(dir, 'faux.jpg')
     await writeFile(fakeJpeg, 'texte')
     await expect(uploadLocalPicture(testContext(fake), fakeJpeg)).rejects.toThrow(/Format de photo/)
+  })
+})
+
+describe('refus eBay sans liste d’erreurs', () => {
+  it('le message reprend un extrait de la réponse et la référence eBay, jamais le jeton', async () => {
+    const fake = new FakeEbay()
+    const original = fake.fetch
+    const ctx = testContext(fake, {
+      fetch: async (input, init) => {
+        await original(input, init)
+        return new Response(`<html><body><h1>Bad Request</h1><p>Header invalide v^1.1#i^1#secret-token</p></body></html>`, {
+          status: 400,
+          headers: { 'Content-Type': 'text/html', 'x-ebay-c-request-id': 'abc-123' }
+        })
+      }
+    })
+    const err = (await restRequest(ctx, 'POST', '/sell/inventory/v1/bulk_get_inventory_item', { family: 'sell.inventory', body: {} }).catch((e: unknown) => e)) as EbayApiError
+    expect(err).toBeInstanceOf(EbayApiError)
+    expect(err.message).toContain('HTTP 400')
+    expect(err.message).toContain('Bad Request Header invalide [jeton masqué]')
+    expect(err.message).toContain('réf. eBay abc-123')
+    expect(err.message).not.toContain('secret-token')
+  })
+
+  it('lecture groupée refusée sans motif : vérification des SKU un par un', async () => {
+    const fake = new FakeEbay()
+      .on('POST', '/sell/inventory/v1/bulk_get_inventory_item', { status: 400, text: '' })
+      .on('GET', '/sell/inventory/v1/inventory_item/A-1', { body: { product: { title: 'Lampe' } } })
+      .on('GET', '/sell/inventory/v1/inventory_item/B-2', { status: 404, body: { errors: [{ errorId: 25710, message: 'Not found' }] } })
+    const found = await bulkGetInventoryItems(testContext(fake), ['A-1', 'B-2'])
+    expect(found.get('A-1')?.product?.title).toBe('Lampe')
+    expect(found.get('B-2')).toBeNull()
+    // Une vraie erreur eBay (avec code) n'est pas contournée.
+    const refused = new FakeEbay().on('POST', '/sell/inventory/v1/bulk_get_inventory_item', { status: 400, body: { errors: [{ errorId: 25709, message: 'Invalid value for sku.' }] } })
+    await expect(bulkGetInventoryItems(testContext(refused), ['A-1'])).rejects.toThrow('Invalid value for sku.')
   })
 })
 
