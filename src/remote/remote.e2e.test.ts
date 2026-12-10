@@ -297,10 +297,12 @@ describe('connecteur en ligne', () => {
 
     // --- Photos en lot : lien, page, envoi de 2 photos, lecture des miniatures par Claude ----------
     let uploaded = 0
-    fake.trading('UploadSiteHostedPictures', (req) => {
+    fake.on('POST', '/commerce/media/v1_beta/image/create_image_from_file', (req) => {
       uploaded++
+      expect(req.url.origin).toBe('https://apim.ebay.com')
       expect(req.headers['content-type']).toContain('multipart/form-data')
-      return { text: tradingOk('UploadSiteHostedPictures', `<SiteHostedPictureDetails><FullURL>https://i.ebayimg.com/images/g/lot${uploaded}/s-l1600.jpg</FullURL></SiteHostedPictureDetails>`) }
+      expect(req.body).toContain('name="image"')
+      return { status: 201, body: { imageUrl: `https://i.ebayimg.com/images/g/lot${uploaded}/s-l1600.jpg` } }
     })
     const created = JSON.parse(((await mcp.callTool({ name: 'envoyer_photos', arguments: {} })) as { content: Array<{ text: string }> }).content[0]?.text ?? '{}') as {
       lot: string

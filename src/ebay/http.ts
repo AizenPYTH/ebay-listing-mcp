@@ -4,7 +4,7 @@
  * jamais les en-têtes ni le jeton.
  */
 import { EbayApiError, EbayRateLimitError } from '../errors.js'
-import { apiBaseUrl, tradingEndpoint, type EbayContext, type RestFamily } from './context.js'
+import { apiBaseUrl, mediaBaseUrl, tradingEndpoint, type EbayContext, type RestFamily } from './context.js'
 import { getTags, getTagText } from './xml.js'
 
 export const TRADING_COMPAT_LEVEL = '1193'
@@ -71,16 +71,81 @@ export async function restRequest<T>(
 
   if (!response.ok) {
     if (options.notFoundAsNull && response.status === 404) return null
-    const first = data?.errors?.[0]
-    const message =
-      first?.longMessage || first?.message || `Erreur eBay (HTTP ${response.status}) sur ${method} ${path.split('?')[0]}`
-    const code = first?.errorId !== undefined ? String(first.errorId) : undefined
-    if (response.status === 429 || code === '2001' || isRateLimitText(message)) {
-      throw new EbayRateLimitError(`Limite d'appels eBay atteinte : ${message}`, response.status, code)
-    }
-    throw new EbayApiError(message, response.status, code)
+    throwRestError(response.status, data, `${method} ${path.split('?')[0]}`)
   }
   return (data ?? ({} as T)) as T
+}
+
+/** Erreur REST eBay : seul le message renvoyé par eBay est repris, jamais les en-têtes ni le jeton. */
+function throwRestError(status: number, data: RestErrorPayload | null, label: string): never {
+  const first = data?.errors?.[0]
+  const message = first?.longMessage || first?.message || `Erreur eBay (HTTP ${status}) sur ${label}`
+  const code = first?.errorId !== undefined ? String(first.errorId) : undefined
+  if (status === 429 || code === '2001' || isRateLimitText(message)) {
+    throw new EbayRateLimitError(`Limite d'appels eBay atteinte : ${message}`, status, code)
+  }
+  throw new EbayApiError(message, status, code)
+}
+
+export interface MediaFile {
+  data: Buffer
+  filename: string
+  contentType: string
+}
+
+export interface MediaResponse {
+  data: Record<string, unknown>
+  /** En-tête Location (adresse de l'image créée), s'il est présent. */
+  location: string | null
+}
+
+/**
+ * Media API (commerce/media/v1_beta, hôte apim) : remplace UploadSiteHostedPictures, retiré par eBay.
+ * Avec `file`, la requête part en multipart (champ « image ») ; avec `json`, en JSON.
+ */
+export async function mediaRequest(
+  ctx: EbayContext,
+  method: 'GET' | 'POST',
+  path: string,
+  payload?: { file: MediaFile } | { json: unknown }
+): Promise<MediaResponse> {
+  await ctx.beforeCall({ api: 'rest', family: 'commerce.media' })
+  const token = await ctx.getUserAccessToken()
+  const headers: Record<string, string> = { Authorization: `Bearer ${token}`, Accept: 'application/json' }
+  let body: Uint8Array | string | undefined
+  if (payload && 'file' in payload) {
+    const boundary = `----ebayListingMcp${Date.now().toString(16)}${Math.random().toString(16).slice(2)}`
+    const { file } = payload
+    const head = Buffer.from(
+      `--${boundary}\r\n` +
+        `Content-Disposition: form-data; name="image"; filename="${file.filename.replace(/["\r\n]/g, '')}"\r\n` +
+        `Content-Type: ${file.contentType}\r\n\r\n`,
+      'utf-8'
+    )
+    body = new Uint8Array(Buffer.concat([head, file.data, Buffer.from(`\r\n--${boundary}--\r\n`, 'utf-8')]))
+    headers['Content-Type'] = `multipart/form-data; boundary=${boundary}`
+  } else if (payload) {
+    body = JSON.stringify(payload.json)
+    headers['Content-Type'] = 'application/json'
+  }
+
+  const response = await ctx.fetch(`${mediaBaseUrl(ctx.environment)}/commerce/media/v1_beta${path}`, {
+    method,
+    headers,
+    body,
+    signal: AbortSignal.timeout(payload && 'file' in payload ? 120_000 : 60_000)
+  })
+  const text = await response.text()
+  let data: (Record<string, unknown> & RestErrorPayload) | null = null
+  if (text) {
+    try {
+      data = JSON.parse(text) as Record<string, unknown> & RestErrorPayload
+    } catch {
+      data = null
+    }
+  }
+  if (!response.ok) throwRestError(response.status, data, `Media API ${method} ${path}`)
+  return { data: data ?? {}, location: response.headers.get('location') }
 }
 
 export interface TradingMessage {
@@ -153,7 +218,7 @@ function multipartBody(xmlPayload: string, file: TradingAttachment, boundary: st
 
 /**
  * Appel Trading qui ne lève pas sur un Ack=Failure/PartialFailure (utile pour les lots).
- * Avec `attachment`, la requête part en multipart (UploadSiteHostedPictures).
+ * Avec `attachment`, la requête part en multipart.
  */
 export async function tradingRequest(
   ctx: EbayContext,

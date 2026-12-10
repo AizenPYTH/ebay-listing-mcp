@@ -1,6 +1,6 @@
 /**
  * Photos à envoyer sur eBay, avec mémoire des envois déjà faits (une même photo n'est pas
- * renvoyée deux fois, ce qui économise le quota UploadSiteHostedPictures).
+ * renvoyée deux fois, ce qui économise les envois sur eBay Picture Services).
  */
 import { stat } from 'node:fs/promises'
 import type { EbayContext } from '../ebay/context.js'

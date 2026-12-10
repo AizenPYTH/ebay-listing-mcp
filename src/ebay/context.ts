@@ -21,6 +21,7 @@ export type RestFamily =
   | 'sell.metadata'
   | 'commerce.identity'
   | 'developer.analytics'
+  | 'commerce.media'
 
 export interface EbayContext {
   readonly sellerId: string
@@ -45,6 +46,11 @@ export function apiBaseUrl(env: EbayEnvironment): string {
 /** Hôte « apiz » (Commerce Identity). */
 export function apizBaseUrl(env: EbayEnvironment): string {
   return env === 'production' ? 'https://apiz.ebay.com' : 'https://apiz.sandbox.ebay.com'
+}
+
+/** Hôte « apim » de la Media API (envoi de photos sur eBay Picture Services). */
+export function mediaBaseUrl(env: EbayEnvironment): string {
+  return env === 'production' ? 'https://apim.ebay.com' : 'https://apim.sandbox.ebay.com'
 }
 
 export function authBaseUrl(env: EbayEnvironment): string {

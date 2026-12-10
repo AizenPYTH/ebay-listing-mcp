@@ -8,7 +8,7 @@ import { mergeSpecifics, validateSpecifics, type AspectDefinition } from './aspe
 import { resolveCondition } from './condition.js'
 import { restRequest, tradingCall } from './http.js'
 import { bulkUpdatePriceQuantity, inventoryItemPayload, offerUpdatePayload } from './inventory.js'
-import { classifyPicture, detectImageType, uploadLocalPicture } from './pictures.js'
+import { classifyPicture, detectImageType, uploadExternalPicture, uploadLocalPicture } from './pictures.js'
 import { buildReviseItemXml, getItem, parseActivePage, reviseInventoryStatus } from './trading.js'
 
 let dir: string
@@ -180,18 +180,46 @@ describe('photos', () => {
     expect(detectImageType(Buffer.from('not an image'))).toBeNull()
   })
 
-  it('envoie un fichier local en multipart et refuse un faux JPEG', async () => {
+  it('envoie un fichier local en multipart (Media API) et refuse un faux JPEG', async () => {
     const jpeg = join(dir, 'objet.jpg')
     await writeFile(jpeg, Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(100)]))
-    const fake = new FakeEbay().trading('UploadSiteHostedPictures', (req) => {
+    const fake = new FakeEbay().on('POST', '/commerce/media/v1_beta/image/create_image_from_file', (req) => {
+      expect(req.url.origin).toBe('https://apim.ebay.com')
+      expect(req.headers.authorization).toBe(`Bearer ${USER_TOKEN}`)
       expect(req.headers['content-type']).toMatch(/^multipart\/form-data; boundary=/)
-      expect(req.body).toContain('name="XML Payload"')
-      return { text: tradingOk('UploadSiteHostedPictures', '<SiteHostedPictureDetails><FullURL>https://i.ebayimg.com/00/s/x.jpg</FullURL></SiteHostedPictureDetails>') }
+      expect(req.body).toContain('Content-Disposition: form-data; name="image"; filename="objet.jpg"')
+      expect(req.body).toContain('Content-Type: image/jpeg')
+      return { status: 201, body: { imageUrl: 'https://i.ebayimg.com/00/s/x.jpg' } }
     })
-    expect(await uploadLocalPicture(testContext(fake), jpeg)).toBe('https://i.ebayimg.com/00/s/x.jpg')
+    const ctx = testContext(fake)
+    expect(await uploadLocalPicture(ctx, jpeg)).toBe('https://i.ebayimg.com/00/s/x.jpg')
+    expect(ctx.kinds).toEqual([{ api: 'rest', family: 'commerce.media' }])
     const fakeJpeg = join(dir, 'faux.jpg')
     await writeFile(fakeJpeg, 'texte')
     await expect(uploadLocalPicture(testContext(fake), fakeJpeg)).rejects.toThrow(/Format de photo/)
+  })
+})
+
+describe('photos par adresse https (Media API)', () => {
+  it('copie l’image chez eBay ; sans URL dans la réponse, la lit via l’adresse renvoyée', async () => {
+    const fake = new FakeEbay()
+      .on('POST', '/commerce/media/v1_beta/image/create_image_from_url', (req) => {
+        expect(req.json()).toEqual({ imageUrl: 'https://exemple.fr/lampe.jpg' })
+        expect(req.headers['content-type']).toBe('application/json')
+        return { status: 201, headers: { Location: 'https://apim.ebay.com/commerce/media/v1_beta/image/v1%7C123%7C0' } }
+      })
+      .on('GET', '/commerce/media/v1_beta/image/v1%7C123%7C0', { body: { imageUrl: 'https://i.ebayimg.com/images/g/abc/s-l1600.jpg' } })
+    expect(await uploadExternalPicture(testContext(fake), 'https://exemple.fr/lampe.jpg')).toBe('https://i.ebayimg.com/images/g/abc/s-l1600.jpg')
+  })
+
+  it('erreur eBay reprise telle quelle, limite d’appels reconnue', async () => {
+    const refused = new FakeEbay().on('POST', '/commerce/media/v1_beta/image/create_image_from_url', {
+      status: 400,
+      body: { errors: [{ errorId: 190001, message: 'The image URL is invalid.' }] }
+    })
+    await expect(uploadExternalPicture(testContext(refused), 'https://exemple.fr/x.jpg')).rejects.toThrow('The image URL is invalid.')
+    const limited = new FakeEbay().on('POST', '/commerce/media/v1_beta/image/create_image_from_url', { status: 429, body: {} })
+    await expect(uploadExternalPicture(testContext(limited), 'https://exemple.fr/x.jpg')).rejects.toBeInstanceOf(EbayRateLimitError)
   })
 })
 

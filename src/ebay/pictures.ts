@@ -1,6 +1,7 @@
 /**
  * Photos : une URL déjà hébergée par eBay (i.ebayimg.com) est gardée telle quelle ; une URL https
- * externe ou un fichier local est envoyé sur eBay Picture Services (UploadSiteHostedPictures).
+ * externe ou un fichier local est envoyé sur eBay Picture Services (Media API : createImageFromFile /
+ * createImageFromUrl ; l'ancien appel Trading UploadSiteHostedPictures a été retiré par eBay).
  * Pas de traitement d'image côté serveur : eBay redimensionne lui-même.
  */
 import { readFile, stat } from 'node:fs/promises'
@@ -8,8 +9,7 @@ import { basename, extname, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { EbayApiError, UserInputError } from '../errors.js'
 import type { EbayContext } from './context.js'
-import { tradingCall } from './http.js'
-import { escapeXml, getTag, getTagText } from './xml.js'
+import { mediaRequest, type MediaResponse } from './http.js'
 
 export const MAX_PICTURE_BYTES = 12 * 1024 * 1024
 export const MAX_PICTURES = 24
@@ -101,15 +101,19 @@ function pictureName(raw: string): string {
   return raw.replace(/[^\p{L}\p{N} ._-]/gu, '').slice(0, 60) || 'photo'
 }
 
-function parseUploadResponse(xml: string): string {
-  const details = getTag(xml, 'SiteHostedPictureDetails') ?? xml
-  const url = getTagText(details, 'FullURL')
+/** URL i.ebayimg.com de l'image créée : dans la réponse, sinon lue via l'adresse renvoyée (getImage). */
+async function imageUrlOf(ctx: EbayContext, res: MediaResponse): Promise<string> {
+  let url = typeof res.data.imageUrl === 'string' ? res.data.imageUrl : null
+  if (!url && res.location) {
+    const id = /\/image\/([^/?#]+)/.exec(res.location)?.[1]
+    if (id) {
+      const image = await mediaRequest(ctx, 'GET', `/image/${encodeURIComponent(decodeURIComponent(id))}`)
+      url = typeof image.data.imageUrl === 'string' ? image.data.imageUrl : null
+    }
+  }
   if (!url || !/^https:\/\//i.test(url)) throw new EbayApiError("eBay n'a pas renvoyé d'URL pour la photo envoyée.")
   return url
 }
-
-const UPLOAD_OPTIONS = `  <PictureSet>Supersize</PictureSet>
-  <ExtensionInDays>30</ExtensionInDays>`
 
 /** Envoie un fichier local sur eBay Picture Services et renvoie l'URL i.ebayimg.com. */
 export async function uploadLocalPicture(ctx: EbayContext, path: string): Promise<string> {
@@ -118,25 +122,18 @@ export async function uploadLocalPicture(ctx: EbayContext, path: string): Promis
   return uploadPictureData(ctx, file.data, basename(path, extname(path)), file.type, extname(path) || '.jpg')
 }
 
-/** Envoie une image reçue en mémoire (lien d'envoi de photos) sur eBay Picture Services. */
+/** Envoie une image reçue en mémoire (lien d'envoi de photos) sur eBay Picture Services (createImageFromFile). */
 export async function uploadPictureData(ctx: EbayContext, data: Buffer, rawName: string, contentType: string, extension = '.jpg'): Promise<string> {
-  const name = pictureName(rawName)
-  const res = await tradingCall(ctx, 'UploadSiteHostedPictures', `  <PictureName>${escapeXml(name)}</PictureName>\n${UPLOAD_OPTIONS}`, {
-    data,
-    filename: `${name}${extension}`,
-    contentType
+  const res = await mediaRequest(ctx, 'POST', '/image/create_image_from_file', {
+    file: { data, filename: `${pictureName(rawName)}${extension}`, contentType }
   })
-  return parseUploadResponse(res.xml)
+  return imageUrlOf(ctx, res)
 }
 
-/** Demande à eBay de copier une image https externe sur ses serveurs. */
+/** Demande à eBay de copier une image https externe sur ses serveurs (createImageFromUrl). */
 export async function uploadExternalPicture(ctx: EbayContext, url: string): Promise<string> {
-  const res = await tradingCall(
-    ctx,
-    'UploadSiteHostedPictures',
-    `  <ExternalPictureURL>${escapeXml(url)}</ExternalPictureURL>\n${UPLOAD_OPTIONS}`
-  )
-  return parseUploadResponse(res.xml)
+  const res = await mediaRequest(ctx, 'POST', '/image/create_image_from_url', { json: { imageUrl: url } })
+  return imageUrlOf(ctx, res)
 }
 
 /** Nombre d'envois nécessaires (pour l'estimation des appels). */

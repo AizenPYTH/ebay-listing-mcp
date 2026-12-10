@@ -166,9 +166,10 @@ export async function createWorld(options: WorldOptions = {}): Promise<World> {
       )
     }
   })
-  fake.trading('UploadSiteHostedPictures', () => ({
-    text: tradingOk('UploadSiteHostedPictures', '<SiteHostedPictureDetails><FullURL>https://i.ebayimg.com/00/s/z/uploaded/$_1.JPG</FullURL></SiteHostedPictureDetails>')
-  }))
+  // --- Media API (photos) -------------------------------------------------------------------------
+  for (const method of ['create_image_from_file', 'create_image_from_url']) {
+    fake.on('POST', `/commerce/media/v1_beta/image/${method}`, { status: 201, body: { imageUrl: 'https://i.ebayimg.com/00/s/z/uploaded/$_1.JPG' } })
+  }
 
   // --- Inventory ---------------------------------------------------------------------------------
   fake.on('GET', '/sell/inventory/v1/offer', (req) => {

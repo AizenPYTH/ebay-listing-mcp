@@ -222,7 +222,7 @@ export function estimateModifyCalls(
     if (!r.numero) addCalls(e, 'rest:sell.inventory', 1)
     if (source !== 'trading') addCalls(e, 'rest:sell.inventory', 1)
     if (content || !options.useIndex) addCalls(e, 'trading:GetItem', 1)
-    if (r.pictures) addCalls(e, 'trading:UploadSiteHostedPictures', r.pictures.filter((p) => classifyPicture(p).kind !== 'ebay').length)
+    if (r.pictures) addCalls(e, 'rest:commerce.media', r.pictures.filter((p) => classifyPicture(p).kind !== 'ebay').length)
     if (source !== 'trading' && content) {
       addCalls(e, 'rest:sell.inventory', 2) // lecture article + mise à jour de l'offre
       inventoryItemWrites++

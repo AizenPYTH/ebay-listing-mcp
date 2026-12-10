@@ -19,6 +19,7 @@ export interface FakeResponse {
   body?: unknown
   /** Corps brut (XML) : prioritaire sur `body`. */
   text?: string
+  headers?: Record<string, string>
 }
 
 type Handler = (req: FakeRequest) => FakeResponse | Promise<FakeResponse>
@@ -87,7 +88,7 @@ export class FakeEbay {
     const status = res.status ?? 200
     if (status === 204) return new Response(null, { status })
     const text = res.text ?? (res.body === undefined ? '' : JSON.stringify(res.body))
-    return new Response(text, { status, headers: { 'Content-Type': res.text ? 'text/xml' : 'application/json' } })
+    return new Response(text, { status, headers: { 'Content-Type': res.text ? 'text/xml' : 'application/json', ...res.headers } })
   }
 }
 

@@ -210,7 +210,7 @@ export async function checkNewListings(deps: Deps, listings: NewListing[], froze
 
 export function estimateCreateCalls(listings: Array<{ pictures: string[] }>): CallEstimate {
   const e: CallEstimate = {}
-  addCalls(e, 'trading:UploadSiteHostedPictures', listings.reduce((n, l) => n + l.pictures.filter((p) => classifyPicture(p).kind !== 'ebay').length, 0))
+  addCalls(e, 'rest:commerce.media', listings.reduce((n, l) => n + l.pictures.filter((p) => classifyPicture(p).kind !== 'ebay').length, 0))
   // Par paquet de 25 : lecture des SKU, articles, offres, frais, publication.
   addCalls(e, 'rest:sell.inventory', Math.ceil(listings.length / INVENTORY_BULK_MAX) * 5)
   return e
