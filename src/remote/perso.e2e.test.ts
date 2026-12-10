@@ -44,6 +44,8 @@ let base: string
 let remote: RemoteApp
 let fake: FakeEbay
 let lastScopeAsked = ''
+const logs: string[] = []
+const keys = new MemoryKeyProvider()
 
 const b64url = (buf: Buffer) => buf.toString('base64url')
 
@@ -193,6 +195,7 @@ beforeAll(async () => {
   fake.trading('GetItem', () => ({ text: tradingOk('GetItem', itemXml({ itemId: '110000000001', title: 'Xiaomi 14 Ultra 512 Go', price: 900, quantity: 1 })) }))
   fake.on('POST', '/commerce/message/v1/send_message', { body: { messageId: 'm-99' } })
   fake.on('POST', '/commerce/message/v1/update_conversation', { status: 204 })
+  installReturnsAndBoxtal()
 
   http = createServer()
   await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve))
@@ -219,10 +222,11 @@ beforeAll(async () => {
     settings: loadRemoteSettings({ PUBLIC_URL: base, PERSO_EBAY_USERNAME: ' vendeur_test ' }),
     loaded,
     store: new PgDocStore(pg.sql),
-    tokenStore: new PgTokenStore(pg.sql, new MemoryKeyProvider()),
+    tokenStore: new PgTokenStore(pg.sql, keys),
+    keys,
     fetchImpl: fake.fetch,
     waitMs: 5_000,
-    log: () => undefined
+    log: (line) => logs.push(line)
   })
   http.on('request', remote.app)
 })
@@ -303,7 +307,10 @@ describe('connecteur privé « messages »', () => {
     expect(hints).toEqual({
       messages_a_traiter: [true, false],
       lire_conversation: [true, false],
-      repondre_message: [false, false]
+      repondre_message: [false, false],
+      retours_a_traiter: [true, false],
+      creer_bordereau_retour: [false, true],
+      suivi_retour: [true, false]
     })
 
     const inbox = (await call(mcp, 'messages_a_traiter', {})).json() as {
@@ -343,6 +350,260 @@ describe('connecteur privé « messages »', () => {
     // Même jeton une seconde fois : refusé.
     expect((await call(mcp, 'repondre_message', { ...args, confirm: true, jetonConfirmation: again.jetonConfirmation })).isError).toBe(true)
     expect(fake.calls('/send_message')).toHaveLength(1)
+    await mcp.close()
+  })
+})
+
+// --- Retours : faux eBay (Post-Order, Fulfillment) et faux Boxtal ------------------------------
+
+const BUYERS: Record<string, { country: string; phone: string | null }> = {
+  '12-00001-00001': { country: 'FR', phone: '0611111111' },
+  '12-00002-00002': { country: 'FR', phone: '0622222222' },
+  '12-00003-00003': { country: 'FR', phone: '0633333333' },
+  '12-00004-00004': { country: 'BE', phone: '0444444444' }
+}
+
+function returnMember(n: number, state = 'RETURN_REQUESTED') {
+  return {
+    returnId: `500000000${n}`,
+    orderId: `12-0000${n}-0000${n}`,
+    buyerLoginName: `acheteur${n}`,
+    state,
+    status: state,
+    creationInfo: {
+      item: { itemId: `11000000000${n}`, transactionId: '0', returnQuantity: 1 },
+      reason: 'NO_LONGER_NEED_ITEM',
+      comments: { content: `Commentaire ${n}` },
+      creationDate: { value: `2026-12-0${n}T10:00:00.000Z` }
+    },
+    sellerResponseDue: { respondByDate: { value: '2026-12-15T10:00:00.000Z' } }
+  }
+}
+
+function installReturnsAndBoxtal(): void {
+  fake.on('GET', '/post-order/v2/return/search', (req) => {
+    if (!/^IAF v\^1\.1#ACCESS-/.test(req.headers.authorization ?? '')) return { status: 401, body: { errors: [{ message: 'IAF attendu' }] } }
+    return { body: { members: [returnMember(1), returnMember(2), returnMember(3), returnMember(4), returnMember(9, 'CLOSED')], total: 5 } }
+  })
+  fake.on('GET', '/sell/fulfillment/v1/order', (req) => {
+    const ids = (req.url.searchParams.get('orderIds') ?? '').split(',')
+    const orders = ids
+      .filter((id) => BUYERS[id])
+      .map((id) => ({
+        orderId: id,
+        legacyOrderId: id,
+        buyer: { username: `acheteur${id.slice(-1)}` },
+        fulfillmentStartInstructions: [
+          {
+            shippingStep: {
+              shipTo: {
+                fullName: 'Jean Acheteur',
+                contactAddress: { addressLine1: '5 avenue des Tests', city: 'Lyon', postalCode: '69001', countryCode: BUYERS[id]?.country },
+                primaryPhone: { phoneNumber: BUYERS[id]?.phone }
+              }
+            }
+          }
+        ],
+        lineItems: [{ title: `Article ${id.slice(-1)}`, legacyItemId: `11000000000${id.slice(-1)}`, quantity: 1 }],
+        pricingSummary: { total: { value: '49.90', currency: 'EUR' } }
+      }))
+    return { body: { orders } }
+  })
+  fake.on('POST', '/iam/account-app/token', (req) => {
+    const expected = `Basic ${Buffer.from('AK-test-123456:SK-secret-boxtal-987654').toString('base64')}`
+    if (req.headers.authorization !== expected) return { status: 401, body: { message: 'Unauthorized' } }
+    return { body: { accessToken: 'boxtal-bearer-token-0123456789abcdef', expiresIn: 3600 } }
+  })
+  fake.on('POST', '/shipping/v3.1/shipping-order', (req) => {
+    const ref = (req.json() as { shipment: { externalId: string } }).shipment.externalId
+    if (ref.endsWith('00002')) return { status: 400, body: { errors: [{ code: 'NoShippingOfferException', message: 'NoShippingOfferException' }] } }
+    if (ref.endsWith('00003')) return { status: 500, body: { message: 'Internal error' } }
+    return { body: { id: 'SO-1', status: 'PENDING', deliveryPriceExclTax: { value: 6.9, currency: 'EUR' } } }
+  })
+  fake.on('GET', '/shipping/v3.1/shipping-order/SO-1/shipping-document', {
+    body: { content: [{ type: 'LABEL', url: 'https://api.boxtal.com/shipping/v3.1/documents/SO-1.pdf' }] }
+  })
+  fake.on('GET', '/shipping/v3.1/documents/SO-1.pdf', { text: '%PDF-1.4 bordereau de test', headers: { 'Content-Type': 'application/pdf' } })
+  fake.on('GET', '/shipping/v3.1/shipping-order/SO-1/tracking', {
+    body: { content: [{ trackingNumber: 'XW123456789FR', packageTrackingUrl: 'https://www.chronopost.fr/tracking-no-cms/suivi-page?listeNumerosLT=XW123456789FR', status: 'ANNOUNCED' }] }
+  })
+}
+
+const RETURN_SETTINGS = {
+  version: 1,
+  boxtal: {
+    accessKey: 'AK-test-123456',
+    secretKey: 'SK-secret-boxtal-987654',
+    email: 'vendeur@example.com',
+    baseUrl: 'https://api.boxtal.com',
+    shippingPrefix: '/shipping/v3.1'
+  },
+  serviceCode: 'CHRP-ChronoShoptoShop',
+  contentCode: '10',
+  pickupPoint: { code: 'C12345', label: 'Relais Test, 75001 Paris' },
+  seller: { fullName: 'Vendeur Test', company: '', line1: '1 rue de Test', line2: '', postalCode: '75001', city: 'Paris', countryCode: 'FR', phone: '0600000000' },
+  parcel: { weightKg: 0.5, lengthCm: 30, widthCm: 20, heightCm: 10 }
+}
+
+async function sendSettings(ebayToken: string | null, body: unknown = RETURN_SETTINGS): Promise<Response> {
+  return localFetch(`${base}/perso/reglages-retour`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(ebayToken ? { Authorization: `Bearer ${ebayToken}` } : {}) },
+    body: JSON.stringify(body)
+  })
+}
+
+describe('connecteur privé : retours', () => {
+  it('demande la lecture des commandes à eBay lors de la connexion', async () => {
+    await tokensFor('perso')
+    expect(lastScopeAsked.split(' ')).toContain('https://api.ebay.com/oauth/api_scope/sell.fulfillment')
+    await tokensFor('public')
+    expect(lastScopeAsked.split(' ')).not.toContain('https://api.ebay.com/oauth/api_scope/sell.fulfillment')
+  })
+
+  it('outils sans réglages : message clair qui renvoie vers EBAY MANAGER', async () => {
+    const { tokens } = await tokensFor('perso')
+    const mcp = await mcpClient('/perso/mcp', tokens.access_token)
+    const res = await call(mcp, 'creer_bordereau_retour', { returnId: '5000000001' })
+    expect(res.isError).toBe(true)
+    expect(res.text).toContain('Envoyer au connecteur Claude')
+    await mcp.close()
+  })
+
+  it('réglages envoyés par EBAY MANAGER : jeton eBay du propriétaire exigé, contenu vérifié, stockage chiffré', async () => {
+    expect((await sendSettings(null)).status).toBe(401)
+    expect((await sendSettings('v^1.1#jeton-inconnu-0000000000')).status).toBe(403)
+    expect((await sendSettings('v^1.1#ACCESS-code-intrus')).status).toBe(403)
+    expect((await sendSettings('v^1.1#ACCESS-code-proprio', { ...RETURN_SETTINGS, boxtal: { ...RETURN_SETTINGS.boxtal, baseUrl: 'https://evil.example.com' } })).status).toBe(400)
+    expect((await sendSettings('v^1.1#ACCESS-code-proprio', { version: 1 })).status).toBe(400)
+
+    const ok = await sendSettings('v^1.1#ACCESS-code-proprio')
+    expect(ok.status).toBe(200)
+    expect(await ok.json()).toEqual({ ok: true, message: 'Réglages retours enregistrés pour le connecteur Claude.', boxtal: 'production', manquants: [] })
+
+    const persoId = persoIdFor(sellerIdFor('production', 'ebay-proprio'))
+    const rows = await pg.sql.query<{ value: unknown }>(`SELECT value FROM lf_kv WHERE scope = $1 AND key = 'retours-reglages'`, [`sellers/${persoId}`])
+    expect(rows).toHaveLength(1)
+    const raw = JSON.stringify(rows[0]?.value)
+    for (const secret of ['SK-secret-boxtal-987654', 'AK-test-123456', '1 rue de Test', '0600000000']) expect(raw).not.toContain(secret)
+    expect(logs.join('\n')).not.toContain('ACCESS-code-proprio')
+  })
+
+  it('retours_a_traiter puis bordereau en deux temps : suivi, PDF, jamais deux achats', async () => {
+    const { tokens } = await tokensFor('perso')
+    const mcp = await mcpClient('/perso/mcp', tokens.access_token)
+
+    const list = (await call(mcp, 'retours_a_traiter', {})).json() as {
+      retoursOuverts: number
+      retours: Array<{ returnId: string; article: string; motif: string; villeAcheteur: string; repondreAvant: string; bordereau: unknown }>
+      reglagesRetour: { boxtal: string; pointRelaisRetrait: string; manquants: string[] }
+    }
+    expect(list.retoursOuverts).toBe(4) // le retour clos est écarté
+    expect(list.retours[0]).toMatchObject({ returnId: '5000000004', article: 'Article 4', motif: "n'en a plus besoin", villeAcheteur: '69001 Lyon', bordereau: null })
+    expect(list.reglagesRetour).toMatchObject({ boxtal: 'production', pointRelaisRetrait: 'Relais Test, 75001 Paris', manquants: [] })
+    expect(fake.calls('/post-order/v2/return/search').every((r) => r.headers.authorization?.startsWith('IAF '))).toBe(true)
+
+    // Aperçu : rien n'est acheté.
+    const args = { returnId: '5000000001' }
+    const preview = (await call(mcp, 'creer_bordereau_retour', args)).json() as Record<string, unknown> & { jetonConfirmation: string }
+    expect(preview).toMatchObject({
+      etape: 'apercu',
+      commande: '12-00001-00001',
+      article: 'Article 1',
+      depart: { ville: '69001 Lyon' },
+      arrivee: { pointRelaisRetrait: 'Relais Test, 75001 Paris' },
+      colis: { poidsKg: 0.5 },
+      transporteur: 'CHRP-ChronoShoptoShop'
+    })
+    expect(JSON.stringify(preview)).not.toContain('0600000000') // ni le téléphone ni l'adresse du vendeur dans la conversation
+    expect(fake.calls('/shipping/v3.1/shipping-order')).toHaveLength(0)
+
+    // Jeton d'un autre retour ou arguments modifiés : refusé.
+    expect((await call(mcp, 'creer_bordereau_retour', { ...args, poidsKg: 2, confirm: true, jetonConfirmation: preview.jetonConfirmation })).isError).toBe(true)
+    const preview2 = (await call(mcp, 'creer_bordereau_retour', args)).json() as { jetonConfirmation: string }
+
+    const bought = (await call(mcp, 'creer_bordereau_retour', { ...args, confirm: true, jetonConfirmation: preview2.jetonConfirmation })).json() as {
+      etape: string
+      numeroSuivi: string
+      lienSuivi: string
+      prixHT: string
+      bordereau: { lienPdf: string; valableJusquau: string }
+    }
+    expect(bought).toMatchObject({ etape: 'achete', numeroSuivi: 'XW123456789FR', prixHT: '6.90 €' })
+    expect(bought.lienSuivi).toContain('XW123456789FR')
+    expect(bought.bordereau.lienPdf).toMatch(new RegExp(`^${base}/perso/bordereau/[A-Za-z0-9_-]{30,}$`))
+
+    const posted = fake.calls('/shipping/v3.1/shipping-order').filter((r) => r.method === 'POST')
+    expect(posted).toHaveLength(1)
+    const payload = posted[0]?.json() as { shippingOfferCode: string; shipment: Record<string, unknown> }
+    expect(payload.shippingOfferCode).toBe('CHRP-ChronoShoptoShop')
+    expect(payload.shipment).toMatchObject({
+      externalId: 'RETOUR 12-00001-00001',
+      pickupPointCode: 'C12345',
+      fromAddress: { contact: { firstName: 'Jean', lastName: 'Acheteur', phone: '0611111111', email: 'vendeur@example.com' }, location: { city: 'Lyon', postalCode: '69001' } },
+      toAddress: { contact: { firstName: 'Vendeur', lastName: 'Test', phone: '0600000000' }, location: { street: '1 rue de Test', city: 'Paris' } }
+    })
+    // Le jeton Boxtal ne part que vers Boxtal.
+    expect(fake.calls('/documents/SO-1.pdf')[0]?.headers.authorization).toBe('Bearer boxtal-bearer-token-0123456789abcdef')
+
+    // Le lien ouvre le PDF ; le secret n'apparaît pas dans les journaux.
+    const pdf = await localFetch(bought.bordereau.lienPdf)
+    expect(pdf.status).toBe(200)
+    expect(pdf.headers.get('content-type')).toContain('application/pdf')
+    expect(pdf.headers.get('content-disposition')).toContain('bordereau-retour-12-00001-00001.pdf')
+    expect(await pdf.text()).toBe('%PDF-1.4 bordereau de test')
+    const secret = bought.bordereau.lienPdf.split('/').pop() ?? ''
+    expect(logs.join('\n')).not.toContain(secret)
+    expect(logs.join('\n')).toContain('/perso/bordereau/[lien]')
+    expect((await localFetch(`${base}/perso/bordereau/${'x'.repeat(40)}`)).status).toBe(410)
+
+    // Second appel : le bordereau existant, aucun nouvel achat.
+    const again = (await call(mcp, 'creer_bordereau_retour', args)).json() as { etape: string; numeroSuivi: string }
+    expect(again).toMatchObject({ etape: 'deja_cree', numeroSuivi: 'XW123456789FR' })
+    expect(fake.calls('/shipping/v3.1/shipping-order').filter((r) => r.method === 'POST')).toHaveLength(1)
+
+    const tracked = (await call(mcp, 'suivi_retour', args)).json() as { etape: string; statutColis: string; bordereau: { lienPdf: string } }
+    expect(tracked).toMatchObject({ etape: 'suivi', statutColis: 'ANNOUNCED' })
+    expect(tracked.bordereau.lienPdf).not.toBe(bought.bordereau.lienPdf)
+    const all = (await call(mcp, 'suivi_retour', {})).json() as { bordereaux: Array<{ returnId: string; statut: string }> }
+    expect(all.bordereaux).toEqual([expect.objectContaining({ returnId: '5000000001', statut: 'bordereau créé' })])
+
+    const listed = (await call(mcp, 'retours_a_traiter', {})).json() as { retours: Array<{ returnId: string; bordereau: { numeroSuivi: string } | null }> }
+    expect(listed.retours.find((r) => r.returnId === '5000000001')?.bordereau?.numeroSuivi).toBe('XW123456789FR')
+    expect(JSON.stringify(listed)).not.toContain('SK-secret-boxtal-987654')
+    await mcp.close()
+  })
+
+  it('refus Boxtal : rien acheté ; réponse incertaine : aucun rachat sans vérification ; acheteur étranger : bloqué', async () => {
+    const { tokens } = await tokensFor('perso')
+    const mcp = await mcpClient('/perso/mcp', tokens.access_token)
+    const buy = async (returnId: string, extra: Record<string, unknown> = {}) => {
+      const preview = await call(mcp, 'creer_bordereau_retour', { returnId, ...extra })
+      if (preview.isError) return preview
+      const token = (preview.json() as { jetonConfirmation: string }).jetonConfirmation
+      return call(mcp, 'creer_bordereau_retour', { returnId, ...extra, confirm: true, jetonConfirmation: token })
+    }
+
+    const refused = await buy('5000000002')
+    expect(refused.isError).toBe(true)
+    expect(refused.text).toContain("rien n'a été acheté")
+    expect(refused.text).toContain('NoShippingOfferException')
+    expect((await call(mcp, 'suivi_retour', { returnId: '5000000002' })).isError).toBe(true) // aucun dossier gardé
+
+    const uncertain = await buy('5000000003')
+    expect(uncertain.isError).toBe(true)
+    expect(uncertain.text).toContain('peut-être été acheté')
+    const blocked = await call(mcp, 'creer_bordereau_retour', { returnId: '5000000003' })
+    expect(blocked.isError).toBe(true)
+    expect(blocked.text).toContain('nouvelAchat: true')
+    const postsBefore = fake.calls('/shipping/v3.1/shipping-order').filter((r) => r.method === 'POST').length
+    const retried = await buy('5000000003', { nouvelAchat: true })
+    expect(retried.isError).toBe(true) // le faux Boxtal répond encore 500 : toujours incertain
+    expect(fake.calls('/shipping/v3.1/shipping-order').filter((r) => r.method === 'POST').length).toBe(postsBefore + 1)
+
+    const abroad = await call(mcp, 'creer_bordereau_retour', { returnId: '5000000004' })
+    expect(abroad.isError).toBe(true)
+    expect(abroad.text).toContain('offre internationale')
     await mcp.close()
   })
 })

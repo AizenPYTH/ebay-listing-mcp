@@ -1,8 +1,10 @@
 /**
  * Application HTTP du connecteur en ligne :
  *  - /mcp : point MCP (Streamable HTTP, sans session), protégé par jeton ;
- *  - /perso/mcp : connecteur privé « messages » (messagerie acheteurs), réservé aux comptes eBay de
- *    PERSO_EBAY_USERNAME, avec sa propre connexion eBay (autorisation messagerie en plus) ;
+ *  - /perso/mcp : connecteur privé « messages et retours », réservé aux comptes eBay de
+ *    PERSO_EBAY_USERNAME, avec sa propre connexion eBay (autorisations messagerie et commandes en plus) ;
+ *  - /perso/reglages-retour : réception des réglages retours d'EBAY MANAGER (authentifiée par le jeton eBay
+ *    du propriétaire) ; /perso/bordereau/<secret> : PDF d'un bordereau de retour (lien à durée limitée) ;
  *  - /authorize, /token, /register, /revoke, /.well-known/… : serveur OAuth pour Claude (SDK MCP) ;
  *  - /consent, /ebay/callback : consentement puis connexion eBay du vendeur ;
  *  - /ebay/account-deletion : notifications eBay de suppression de compte ;
@@ -24,7 +26,9 @@ import { redactor as sharedRedactor } from '../core/redact.js'
 import { EbayApiError, EbayRateLimitError, errorMessage, NotLoggedInError, UserInputError } from '../errors.js'
 import { buildConsentUrl, exchangeCode, fetchIdentity, PERSO_SCOPES, requestAppToken, USER_SCOPES } from '../ebay/oauth.js'
 import { setLocalPicturesAllowed } from '../ebay/pictures.js'
-import type { TokenStore } from '../ebay/tokenStore.js'
+import type { KeyProvider, TokenStore } from '../ebay/tokenStore.js'
+import { ReturnDesk } from '../returns/desk.js'
+import { returnSettingsSchema, missingSettings, boxtalEnvironment } from '../returns/settings.js'
 import { createMcpServer, createPersoMcpServer } from '../server.js'
 import { challengeResponse, EbaySignatureVerifier, parseDeletionNotification } from './accountDeletion.js'
 import { EbayOAuthProvider, PERSO_SCOPE, SCOPE, type PendingAuthorization } from './oauthProvider.js'
@@ -53,6 +57,8 @@ export interface RemoteAppOptions {
   keepAlive?: (promise: Promise<unknown>) => void
   /** Serveur permanent (Docker) : entretien périodique en interne. Vercel : tâche planifiée à la place. */
   maintenanceTimers?: boolean
+  /** Clé de chiffrement (celle des jetons) : réglages et bordereaux de retour du connecteur privé. Absente = retours désactivés. */
+  keys?: KeyProvider
 }
 
 export interface RemoteApp {
@@ -98,8 +104,10 @@ export function createRemoteApp(options: RemoteAppOptions): RemoteApp {
     now
   )
   const photoLots = new PhotoLots(store, settings.publicUrl.origin, now)
+  const returnDesk = options.keys ? new ReturnDesk(store, options.keys, settings.publicUrl.origin, now) : undefined
   const tenants = new Tenants(loaded, tokenStore, {
     photoLots,
+    returns: returnDesk,
     fetchImpl,
     now: options.now,
     waitMs: options.waitMs ?? 40_000,
@@ -133,7 +141,9 @@ export function createRemoteApp(options: RemoteAppOptions): RemoteApp {
     const start = Date.now()
     const path = req.path // capturé avant les sous-routeurs (qui raccourcissent req.path)
     res.on('finish', () => {
-      if (path !== '/healthz') log(`${req.method} ${path} ${res.statusCode} ${Date.now() - start}ms`)
+      // Le secret d'un lien de bordereau est dans le chemin : jamais écrit dans les journaux.
+      const shown = path.startsWith('/perso/bordereau/') ? '/perso/bordereau/[lien]' : path
+      if (path !== '/healthz') log(`${req.method} ${shown} ${res.statusCode} ${Date.now() - start}ms`)
     })
     next()
   })
@@ -219,14 +229,14 @@ export function createRemoteApp(options: RemoteAppOptions): RemoteApp {
     const code = typeof req.query.code === 'string' ? req.query.code : ''
     if (!code) {
       if (pending.perso && req.query.error === 'invalid_scope') {
-        log('[connexion eBay] autorisation messagerie (commerce.message) refusée par eBay pour cette application')
+        log('[connexion eBay] autorisation du connecteur privé (commerce.message ou sell.fulfillment) refusée par eBay pour cette application')
         sendHtml(
           res,
           400,
           messagePage(
             settings,
-            'Autorisation messagerie refusée par eBay',
-            'eBay refuse l’autorisation « messages » pour cette application. Elle doit être activée pour l’application dans le portail développeur eBay (scope commerce.message).'
+            'Autorisation refusée par eBay',
+            'eBay refuse une autorisation du connecteur privé (« messages » ou « commandes ») pour cette application. Elle doit être activée pour l’application dans le portail développeur eBay (scopes commerce.message et sell.fulfillment).'
           )
         )
         return
@@ -394,6 +404,88 @@ export function createRemoteApp(options: RemoteAppOptions): RemoteApp {
   // Vercel refuse les requêtes de plus de 4,5 Mo : limite à 4 Mo (photos par adresse, jamais en fichier).
   server.post('/mcp', bearer, express.json({ limit: '4mb' }), handleMcp(false))
   server.post('/perso/mcp', persoBearer, express.json({ limit: '1mb' }), handleMcp(true))
+
+  // --- Retours (connecteur privé) -----------------------------------------------------------------
+  // Réglages envoyés par EBAY MANAGER : authentifiés par SON jeton eBay (même compte), vérifié auprès d'eBay.
+  // Le jeton ne sert qu'à lire l'identité du compte : il n'est ni stocké ni journalisé.
+  server.post('/perso/reglages-retour', express.json({ limit: '64kb' }), async (req, res) => {
+    res.set('Cache-Control', 'no-store')
+    if (!returnDesk) {
+      res.status(503).json({ erreur: 'Retours indisponibles sur ce serveur.' })
+      return
+    }
+    const ip = (req.ip ?? 'inconnu').replace(/[^A-Za-z0-9_.:-]/g, '').slice(0, 60) || 'inconnu'
+    if ((await store.increment(`reglages-retour:${ip}`, 30, 3_600_000)) === null) {
+      res.status(429).json({ erreur: 'Trop de tentatives : réessaie dans une heure.' })
+      return
+    }
+    const header = req.get('authorization') ?? ''
+    const ebayToken = /^Bearer\s+(\S{20,4096})$/.exec(header)?.[1]
+    if (!ebayToken) {
+      res.status(401).json({ erreur: 'Connexion eBay d’EBAY MANAGER absente : reconnecte eBay dans EBAY MANAGER puis réessaie.' })
+      return
+    }
+    sharedRedactor.add(ebayToken)
+    let identity
+    try {
+      identity = await fetchIdentity(fetchImpl, env, ebayToken)
+    } catch {
+      res.status(401).json({ erreur: 'eBay ne reconnaît pas la connexion d’EBAY MANAGER (expirée, ou environnement de test) : reconnecte eBay dans EBAY MANAGER puis réessaie.' })
+      return
+    }
+    if (!isPersoOwner(settings, identity.username)) {
+      log('[retours] réglages refusés : compte eBay non autorisé')
+      res.status(403).json({ erreur: 'Ce compte eBay n’est pas celui du propriétaire du connecteur privé.' })
+      return
+    }
+    const parsed = returnSettingsSchema.safeParse(req.body)
+    if (!parsed.success) {
+      const champs = parsed.error.issues.map((i) => i.path.join('.') || 'corps').slice(0, 8).join(', ')
+      res.status(400).json({ erreur: `Réglages retours incomplets ou invalides (${champs}).` })
+      return
+    }
+    sharedRedactor.add(parsed.data.boxtal.accessKey)
+    sharedRedactor.add(parsed.data.boxtal.secretKey)
+    const persoId = persoIdFor(sellerIdFor(env, identity.userId))
+    try {
+      await returnDesk.saveSettings(persoId, parsed.data)
+    } catch (err) {
+      log(`[retours] enregistrement des réglages impossible : ${safe(errorMessage(err))}`)
+      res.status(500).json({ erreur: 'Enregistrement impossible : réessaie dans un instant.' })
+      return
+    }
+    await tenants.touch(persoId, true).catch(() => undefined)
+    log('[retours] réglages retours reçus d’EBAY MANAGER')
+    res.json({
+      ok: true,
+      message: 'Réglages retours enregistrés pour le connecteur Claude.',
+      boxtal: boxtalEnvironment(parsed.data),
+      manquants: missingSettings(parsed.data)
+    })
+  })
+
+  // PDF d'un bordereau : lien donné par Claude, valable 7 jours (secret dans le chemin, masqué dans les journaux).
+  server.get('/perso/bordereau/:secret', async (req, res) => {
+    res.set({ 'Cache-Control': 'private, no-store', 'X-Robots-Tag': 'noindex' })
+    if (!returnDesk) {
+      sendHtml(res, 404, messagePage(settings, 'Bordereau introuvable', 'Ce service n’est pas disponible.'))
+      return
+    }
+    try {
+      const found = await returnDesk.openLink(String(req.params.secret ?? ''))
+      if (!found) {
+        sendHtml(res, 410, messagePage(settings, 'Lien expiré', 'Ce lien de bordereau a expiré. Demande-le à nouveau à Claude (« donne-moi le bordereau du retour »).'))
+        return
+      }
+      const name = `bordereau-retour-${(found.orderId ?? found.returnId).replace(/[^A-Za-z0-9-]/g, '')}.pdf`
+      // Visionneuse PDF du navigateur : la politique stricte des pages HTML l'empêcherait de s'afficher.
+      res.removeHeader('Content-Security-Policy')
+      res.status(200).type('application/pdf').set('Content-Disposition', `inline; filename="${name}"`).send(found.pdf)
+    } catch (err) {
+      log(`[retours] bordereau illisible : ${safe(errorMessage(err))}`)
+      sendHtml(res, 500, messagePage(settings, 'Bordereau indisponible', 'Erreur inattendue : réessaie dans un instant.'))
+    }
+  })
 
   // --- Envoi de photos en lot ---------------------------------------------------------------------
   // Le secret est dans le fragment de l'adresse (#…) : jamais dans le chemin, donc jamais dans les journaux.

@@ -22,6 +22,8 @@ export interface RestOptions {
   baseUrl?: string
   /** Statuts considérés comme « absent » : renvoie null au lieu de lever une erreur. */
   notFoundAsNull?: boolean
+  /** Post-Order API : le jeton utilisateur se présente en `IAF`, pas en `Bearer`. */
+  authScheme?: 'Bearer' | 'IAF'
 }
 
 const RATE_LIMIT_TEXT =
@@ -47,7 +49,7 @@ export async function restRequest<T>(
   const response = await ctx.fetch(url.toString(), {
     method,
     headers: {
-      Authorization: `Bearer ${token}`,
+      Authorization: `${options.authScheme ?? 'Bearer'} ${token}`,
       'Content-Type': 'application/json',
       Accept: 'application/json',
       'Accept-Language': ctx.contentLanguage,

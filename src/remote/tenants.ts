@@ -5,6 +5,7 @@
  * d'inactivité (jamais pendant une opération en cours).
  */
 import type { PhotoLots } from './photoLots.js'
+import type { ReturnDesk } from '../returns/desk.js'
 import { createHash } from 'node:crypto'
 import { buildDeps, type RemoteStorage } from '../app.js'
 import type { LoadedConfig } from '../config.js'
@@ -57,6 +58,8 @@ export interface TenantOptions {
   onLoggedOut(sellerId: string): Promise<void>
   /** Lots de photos envoyées par lien (partagé par tous les vendeurs, données rangées par vendeur). */
   photoLots?: PhotoLots
+  /** Bordereaux de retour : réservés aux espaces du connecteur privé (identifiant `m…`). */
+  returns?: ReturnDesk
 }
 
 export class Tenants {
@@ -101,6 +104,7 @@ export class Tenants {
       loggedOut: { message: RECONNECT_MESSAGE, onLoggedOut: () => this.options.onLoggedOut(sellerId) }
     })
     if (this.options.photoLots) deps.photoLots = this.options.photoLots
+    if (this.options.returns && sellerId.startsWith('m')) deps.returns = this.options.returns
     await deps.operations.markInterrupted()
     return { deps, redactor }
   }

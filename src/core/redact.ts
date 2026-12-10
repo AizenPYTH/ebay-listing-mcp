@@ -12,6 +12,7 @@ const PATTERNS: Array<[RegExp, string]> = [
   [/Basic\s+[A-Za-z0-9+/=]{16,}/g, `Basic ${MASK}`],
   [/v\^1\.1#[^\s"'<>&]+/g, MASK],
   [/<eBayAuthToken>[\s\S]*?<\/eBayAuthToken>/gi, `<eBayAuthToken>${MASK}</eBayAuthToken>`],
+  [/IAF\s+[A-Za-z0-9._~+/=^#-]{8,}/g, `IAF ${MASK}`],
   [/(X-EBAY-API-IAF-TOKEN|Authorization)(["']?\s*[:=]\s*["']?)[^\s"',}]+/gi, `$1$2${MASK}`],
   [/\b(refresh_token|access_token|client_secret|code)=([^&\s"']+)/gi, `$1=${MASK}`],
   [/"(access_token|refresh_token|client_secret|clientSecret|refreshToken|accessToken)"\s*:\s*"[^"]*"/g, `"$1":"${MASK}"`]

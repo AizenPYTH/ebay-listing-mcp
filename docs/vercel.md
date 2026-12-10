@@ -260,7 +260,7 @@ Elle ne tourne que sur la **production** de chaque projet Vercel, jamais sur les
 | `REFRESH_TOKEN_TTL_DAYS` | non | durée d'un jeton de renouvellement Claude | `60` |
 | `ALLOWED_REDIRECT_URIS` | non | autres adresses de retour OAuth autorisées (https) | Claude uniquement |
 | `ALLOW_LOOPBACK_REDIRECTS` | non | `false` pour refuser les clients locaux (Claude Code, MCP Inspector) | `true` |
-| `PERSO_EBAY_USERNAME` | non | pseudo(s) eBay autorisés sur le connecteur privé « messages » (`/perso/mcp`), séparés par des virgules | vide = connecteur privé fermé |
+| `PERSO_EBAY_USERNAME` | non | pseudo(s) eBay autorisés sur le connecteur privé « messages et retours » (`/perso/mcp`), séparés par des virgules | vide = connecteur privé fermé |
 
 Ne **pas** définir `EBAY_FULFILLMENT_POLICY_ID`, `EBAY_RETURN_POLICY_ID`, etc. : en ligne, les
 politiques par défaut sont ignorées volontairement (elles n'appartiennent qu'à un vendeur).
@@ -328,15 +328,26 @@ MCP Inspector) **acceptés** (réglage par défaut, rien à faire).
 | `EBAY_MCP_TOKEN_KEY` | en générer une nouvelle (section 3) ; Redeploy ; tous les vendeurs se reconnectent |
 | `CRON_SECRET`, `EBAY_VERIFICATION_TOKEN` | en générer un nouveau ; mettre à jour Vercel (et eBay pour le second) ; Redeploy |
 
-## Connecteur privé « messages » (`/perso/mcp`)
+## Connecteur privé « messages et retours » (`/perso/mcp`)
 
 Connecteur personnel, séparé de ListingFlow : 3 outils pour la messagerie eBay avec les acheteurs
-(`messages_a_traiter`, `lire_conversation`, `repondre_message` en deux temps). Il n'est ouvert
-qu'aux comptes eBay listés dans `PERSO_EBAY_USERNAME` (tout autre compte voit une page de refus).
+(`messages_a_traiter`, `lire_conversation`, `repondre_message` en deux temps) et 3 outils pour les
+retours (`retours_a_traiter`, `creer_bordereau_retour` en deux temps — payant —, `suivi_retour`). Il
+n'est ouvert qu'aux comptes eBay listés dans `PERSO_EBAY_USERNAME` (tout autre compte voit une page de refus).
 
 - Adresse à donner à Claude ou ChatGPT : `https://listingflow.fr/perso/mcp`.
 - À la connexion, eBay demande en plus l'autorisation « messages » (`commerce.message`). Cette
   connexion eBay est rangée à part : reconnecter ListingFlow ne la remplace pas.
 - ChatGPT : son adresse de retour est propre à chaque connecteur ; ajouter celle du connecteur
   privé dans `ALLOWED_REDIRECT_URIS` (séparée par une virgule), puis redéployer.
+- Retours : eBay demande aussi l'autorisation « commandes » (`sell.fulfillment`) pour l'adresse et le
+  téléphone de l'acheteur. Une connexion faite avant l'ajout des retours doit être refaite une fois.
+- Réglages retours : **aucune variable Vercel**. Ce sont ceux d'EBAY MANAGER (Paramètres → Retours :
+  clés Boxtal, adresse, point relais, colis), envoyés par son bouton « Envoyer au connecteur Claude »
+  vers `POST /perso/reglages-retour`, authentifié par le jeton eBay d'EBAY MANAGER (compte du
+  propriétaire vérifié auprès d'eBay, jeton ni stocké ni journalisé). Stockés chiffrés en base avec
+  `EBAY_MCP_TOKEN_KEY`, comme les jetons eBay.
+- Bordereau : PDF chiffré en base (180 jours), servi par un lien `/perso/bordereau/<secret>` valable
+  7 jours (secret masqué dans les journaux) ; `suivi_retour` en redonne un nouveau. Un seul achat par
+  retour ; une réponse Boxtal incertaine bloque tout rachat tant que le vendeur n'a pas vérifié.
 - ListingFlow (`/mcp`) n'est pas modifié : mêmes 12 outils, mêmes autorisations eBay.

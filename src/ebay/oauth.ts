@@ -20,7 +20,9 @@ export const APP_SCOPE = 'https://api.ebay.com/oauth/api_scope'
 
 /** Messagerie acheteurs (Commerce Message API) : demandée seulement par le connecteur privé. */
 export const MESSAGE_SCOPE = 'https://api.ebay.com/oauth/api_scope/commerce.message'
-export const PERSO_SCOPES = [...USER_SCOPES, MESSAGE_SCOPE] as const
+/** Lecture des commandes (adresse et téléphone de l'acheteur) et des retours (Post-Order) pour les bordereaux de retour. */
+export const FULFILLMENT_SCOPE = 'https://api.ebay.com/oauth/api_scope/sell.fulfillment'
+export const PERSO_SCOPES = [...USER_SCOPES, MESSAGE_SCOPE, FULFILLMENT_SCOPE] as const
 
 export interface TokenResponse {
   accessToken: string

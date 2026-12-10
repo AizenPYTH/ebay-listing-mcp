@@ -82,6 +82,7 @@ export async function prepareRemote(env: NodeJS.ProcessEnv, options: BootstrapOp
     loaded,
     store: new PgDocStore(sql, now),
     tokenStore: new PgTokenStore(sql, keys, now),
+    keys,
     fetchImpl: options.fetchImpl,
     now: options.now,
     waitMs: options.waitMs,

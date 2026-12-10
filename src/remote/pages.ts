@@ -54,10 +54,12 @@ export function consentPage(settings: RemoteSettings, pending: PendingAuthorizat
 <div class="card">
 ${
   pending.perso
-    ? `<p><strong>${client}</strong> demande à utiliser le connecteur privé <strong>${escapeHtml(settings.serviceName)} — messages</strong> pour :</p>
+    ? `<p><strong>${client}</strong> demande à utiliser le connecteur privé <strong>${escapeHtml(settings.serviceName)} — messages et retours</strong> pour :</p>
 <ul>
 <li>lire tes conversations eBay avec les acheteurs et les annonces concernées ;</li>
-<li>répondre à un acheteur — <strong>uniquement après ta confirmation</strong> du texte exact dans la conversation.</li>
+<li>répondre à un acheteur — <strong>uniquement après ta confirmation</strong> du texte exact dans la conversation ;</li>
+<li>lire tes demandes de retour et les commandes concernées (adresse de l’acheteur pour le bordereau) ;</li>
+<li>acheter un bordereau de retour Boxtal avec tes réglages d’EBAY MANAGER — <strong>uniquement après ta confirmation</strong> d’un aperçu.</li>
 </ul>
 <p>Réservé au compte eBay du propriétaire du service. Aucun accès à tes paiements ou coordonnées bancaires. Tu pourras retirer l’accès à tout moment.</p>`
     : `<p><strong>${client}</strong> demande à utiliser <strong>${escapeHtml(settings.serviceName)}</strong> pour :</p>
