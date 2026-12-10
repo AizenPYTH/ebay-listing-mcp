@@ -24,8 +24,9 @@ export const INSTRUCTIONS = `Serveur eBay du vendeur : création d'annonces et m
 
 /** Ajout propre au connecteur en ligne (photos envoyées par lien). */
 export const PHOTO_INSTRUCTIONS = `
-- Photos sans adresse https : envoyer_photos crée un lien où le vendeur dépose toutes ses photos d'un coup ; photos_recues
-  les montre ensuite numérotées (ordre et heure de prise de vue, miniatures) avec leur adresse eBay, pour les répartir entre les annonces.`
+- Photos sans adresse https : envoyer_photos crée un lien d'envoi. Pour plusieurs objets, passe la liste de leurs noms courts
+  (objets) : le vendeur range lui-même ses photos objet par objet sur la page, sans erreur d'attribution. photos_recues renvoie
+  ensuite les photos (par objet, ou en vrac dans l'ordre de prise de vue), leurs miniatures et leur adresse eBay.`
 
 export function createMcpServer(
   getDeps: () => Promise<Deps>,

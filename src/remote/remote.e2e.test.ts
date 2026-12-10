@@ -324,8 +324,8 @@ describe('connecteur en ligne', () => {
       localFetch(`${base}/photos/envoi`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Lot': secret }, body: JSON.stringify(body) })
     const t0 = Date.UTC(2026, 11, 10, 9, 0, 0)
     // Reçues dans le désordre : numérotées ensuite dans l'ordre de prise de vue.
-    expect(await (await sendPhoto(lotSecret, { image: jpeg(2), miniature: jpeg(3), nom: 'IMG_0002.jpg', prisLe: t0 + 4000 })).json()).toEqual({ total: 1 })
-    expect(await (await sendPhoto(lotSecret, { image: jpeg(1), miniature: jpeg(4), nom: 'IMG_0001.jpg', prisLe: t0 })).json()).toEqual({ total: 2 })
+    expect(await (await sendPhoto(lotSecret, { image: jpeg(2), miniature: jpeg(3), nom: 'IMG_0002.jpg', prisLe: t0 + 4000 })).json()).toMatchObject({ total: 1 })
+    expect(await (await sendPhoto(lotSecret, { image: jpeg(1), miniature: jpeg(4), nom: 'IMG_0001.jpg', prisLe: t0 })).json()).toMatchObject({ total: 2 })
     expect((await sendPhoto('x'.repeat(40), { image: jpeg(1) })).status).toBe(410)
     expect((await sendPhoto(lotSecret, { image: Buffer.from('pas une image').toString('base64') })).status).toBe(400)
     expect(uploaded).toBe(2)
@@ -346,8 +346,60 @@ describe('connecteur en ligne', () => {
       ['image/jpeg', jpeg(3)]
     ])
     expect(received.content.filter((c) => c.type === 'text').map((c) => c.text).slice(1)).toEqual(['Photo 1', 'Photo 2'])
+
+    // --- Liste d'objets : la page range les photos par objet, une photo mal placée est retirée ------
+    const withList = JSON.parse(
+      ((await mcp.callTool({ name: 'envoyer_photos', arguments: { objets: ['Lampe laiton', 'Vase bleu', 'Casque audio'] } })) as { content: Array<{ text: string }> })
+        .content[0]?.text ?? '{}'
+    ) as { lot: string; objets: number; envoiDirect: { entetes: Record<string, string> } }
+    expect(withList.objets).toBe(3)
+    const listSecret = withList.envoiDirect.entetes['X-Lot'] ?? ''
+    const lotState = async (secret: string) => localFetch(`${base}/photos/lot`, { headers: { 'X-Lot': secret } })
+    const empty = await lotState(listSecret)
+    expect(empty.headers.get('cache-control')).toBe('no-store')
+    expect(await empty.json()).toMatchObject({ objets: ['Lampe laiton', 'Vase bleu', 'Casque audio'], photos: [] })
+    expect((await lotState('x'.repeat(40))).status).toBe(410)
+
+    const ids: string[] = []
+    for (const [objet, rang, fill] of [[3, 1, 5], [1, 0, 6], [1, 2, 7]] as const) {
+      const res = await sendPhoto(listSecret, { image: jpeg(fill), miniature: jpeg(fill), nom: `o${objet}-${rang}.jpg`, objet, rang })
+      expect(res.status).toBe(200)
+      ids.push(((await res.json()) as { id: string }).id)
+    }
+    expect((await sendPhoto(listSecret, { image: jpeg(8), objet: 4 })).status).toBe(400)
+    // La photo du casque était mal placée : retirée depuis la page.
+    const removePhoto = (secret: string, id: string) => localFetch(`${base}/photos/envoi/${id}`, { method: 'DELETE', headers: { 'X-Lot': secret } })
+    expect((await removePhoto(lotSecret, ids[0] ?? '')).status).toBe(400)
+    expect(await (await removePhoto(listSecret, ids[0] ?? '')).json()).toEqual({ total: 2 })
+    expect(((await (await lotState(listSecret)).json()) as { photos: Array<{ id: string }> }).photos.map((p) => p.id)).toEqual([ids[1], ids[2]])
+
+    const grouped = (await mcp.callTool({ name: 'photos_recues', arguments: { lot: withList.lot } })) as {
+      content: Array<{ type: string; text?: string }>
+    }
+    const byObject = JSON.parse(grouped.content[0]?.text ?? '{}') as {
+      objets: Array<{ numero: number; nom: string; photos: number[] }>
+      objetsSansPhoto: number[]
+      photos: Array<{ numero: number; objet: number | null; nom: string }>
+    }
+    expect(byObject.objets).toEqual([
+      { numero: 1, nom: 'Lampe laiton', photos: [1, 2] },
+      { numero: 2, nom: 'Vase bleu', photos: [] },
+      { numero: 3, nom: 'Casque audio', photos: [] }
+    ])
+    expect(byObject.objetsSansPhoto).toEqual([2, 3])
+    expect(byObject.photos.map((p) => [p.numero, p.objet, p.nom])).toEqual([
+      [1, 1, 'o1-0.jpg'],
+      [2, 1, 'o1-2.jpg']
+    ])
+    expect(grouped.content.filter((c) => c.type === 'text').map((c) => c.text).slice(1)).toEqual([
+      'Photo 1 — objet 1 : Lampe laiton',
+      'Photo 2 — objet 1 : Lampe laiton'
+    ])
+
     // Le secret du lien n'est jamais stocké en clair.
-    expect(JSON.stringify(await pg.sql.query('SELECT * FROM lf_kv'))).not.toContain(lotSecret)
+    const kv = JSON.stringify(await pg.sql.query('SELECT * FROM lf_kv'))
+    expect(kv).not.toContain(lotSecret)
+    expect(kv).not.toContain(listSecret)
     await mcp.close()
 
     // Renouvellement : nouveau couple, l'ancien jeton de renouvellement ne sert plus.

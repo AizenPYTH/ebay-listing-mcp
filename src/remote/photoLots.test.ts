@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { EbayContext } from '../ebay/context.js'
 import { MemoryDocStore } from '../storage/docStore.js'
-import { LOT_RETENTION_MS, LOT_UPLOAD_MS, LotUnavailableError, MAX_PHOTOS_PER_LOT, PhotoLots } from './photoLots.js'
+import { LOT_RETENTION_MS, LOT_UPLOAD_MS, LotUnavailableError, MAX_OBJETS, MAX_PHOTOS_PER_LOT, PhotoLots } from './photoLots.js'
 
 const jpeg = (n = 10) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(n, 1)])
 
@@ -77,5 +77,58 @@ describe('lots de photos', () => {
     const lot = await lots.create('vendeur-a')
     await lots.receive(lot.secret, { image: jpeg(), prisLe: 12 }, ctxFor)
     expect((await lots.read('vendeur-a', lot.lot, 1, 20, false)).photos[0]?.prisLe).toBeNull()
+  })
+
+  it('liste d’objets : photos rangées par objet dans l’ordre choisi, objets sans photo signalés', async () => {
+    const { lots, ctxFor } = setup()
+    const lot = await lots.create('vendeur-a', ['Lampe  laiton', 'Vase bleu', 'Casque\u0007 audio'])
+    // Envoi dans le désordre (deux envois en parallèle sur la page) : le rang fixe l'ordre.
+    await lots.receive(lot.secret, { image: jpeg(), nom: 'casque-b.jpg', objet: 3, rang: 4 }, ctxFor)
+    await lots.receive(lot.secret, { image: jpeg(), nom: 'lampe-b.jpg', objet: 1, rang: 1 }, ctxFor)
+    await lots.receive(lot.secret, { image: jpeg(), nom: 'casque-a.jpg', objet: 3, rang: 2 }, ctxFor)
+    await lots.receive(lot.secret, { image: jpeg(), nom: 'lampe-a.jpg', objet: 1, rang: 0 }, ctxFor)
+    const page = await lots.read('vendeur-a', lot.lot, 1, 20, false)
+    expect(page.photos.map((p) => `${p.numero}:${p.nom}`)).toEqual(['1:lampe-a.jpg', '2:lampe-b.jpg', '3:casque-a.jpg', '4:casque-b.jpg'])
+    expect(page.objets).toEqual([
+      { numero: 1, nom: 'Lampe laiton', photos: [1, 2] },
+      { numero: 2, nom: 'Vase bleu', photos: [] },
+      { numero: 3, nom: 'Casque audio', photos: [3, 4] }
+    ])
+    expect(page.nonClassees).toEqual([])
+  })
+
+  it('refuse un objet inconnu et une liste trop longue ; sans liste, le numéro d’objet est ignoré', async () => {
+    const { lots, ctxFor, sent } = setup()
+    const lot = await lots.create('vendeur-a', ['Lampe'])
+    await expect(lots.receive(lot.secret, { image: jpeg(), objet: 2 }, ctxFor)).rejects.toThrow('Objet inconnu')
+    await expect(lots.receive(lot.secret, { image: jpeg(), objet: 1.5 }, ctxFor)).rejects.toThrow('Objet inconnu')
+    expect(sent).toEqual([])
+    await expect(lots.create('vendeur-a', Array.from({ length: MAX_OBJETS + 1 }, (_, i) => `objet ${i}`))).rejects.toThrow('objets au maximum')
+    const vrac = await lots.create('vendeur-a')
+    await lots.receive(vrac.secret, { image: jpeg(), objet: 7 }, ctxFor)
+    const page = await lots.read('vendeur-a', vrac.lot, 1, 20, false)
+    expect(page.photos[0]?.objet).toBeNull()
+    expect(page.objets).toEqual([])
+  })
+
+  it('état du lien pour la page, puis retrait d’une photo mal placée', async () => {
+    const { lots, store, ctxFor } = setup()
+    const lot = await lots.create('vendeur-a', ['Lampe', 'Vase'])
+    const a = await lots.receive(lot.secret, { image: jpeg(), miniature: jpeg(3), objet: 1, rang: 0 }, ctxFor)
+    const b = await lots.receive(lot.secret, { image: jpeg(), miniature: jpeg(3), objet: 1, rang: 1 }, ctxFor)
+    expect(b.total).toBe(2)
+    const state = await lots.state(lot.secret)
+    expect(state.objets).toEqual(['Lampe', 'Vase'])
+    expect(state.photos.map((p) => [p.id, p.objet, p.rang])).toEqual([[a.id, 1, 0], [b.id, 1, 1]])
+    expect(state.photos[0]?.miniature).toMatch(/^data:image\/jpeg;base64,/)
+
+    expect(await lots.remove(lot.secret, b.id)).toEqual({ total: 1 })
+    const page = await lots.read('vendeur-a', lot.lot, 1, 20, true)
+    expect(page.objets[0]?.photos).toEqual([1])
+    expect(page.miniatures).toHaveLength(1)
+    expect(await store.get(`sellers/vendeur-a/lots/${lot.lot}`, b.id)).toBeNull()
+    await expect(lots.remove(lot.secret, b.id)).rejects.toThrow('déjà retirée')
+    await expect(lots.remove(lot.secret, '../../x')).rejects.toThrow('Photo inconnue')
+    await expect(lots.state('a'.repeat(40))).rejects.toBeInstanceOf(LotUnavailableError)
   })
 })

@@ -112,16 +112,18 @@ export function documentationPage(settings: RemoteSettings): string {
 <li><strong>quota_api</strong>, <strong>etat_operation</strong> : quotas eBay et suivi des opérations longues.</li>
 <li><strong>creer_annonces</strong>, <strong>modifier_annonces</strong>, <strong>annuler_modification</strong> : écritures, toujours en deux temps
 (aperçu puis confirmation explicite), avec sauvegarde et annulation possible.</li>
-<li><strong>envoyer_photos</strong>, <strong>photos_recues</strong> : envoi de photos en lot. Claude te donne un lien ; tu y choisis toutes tes
-photos d’un coup (depuis ton téléphone ou ton ordinateur) ; Claude voit ensuite leurs miniatures, numérotées dans l’ordre de prise de vue,
-et les répartit entre tes annonces.</li>
+<li><strong>envoyer_photos</strong>, <strong>photos_recues</strong> : envoi de photos en lot. Claude te donne un lien (depuis ton téléphone
+ou ton ordinateur). Avec la liste de tes objets, la page affiche chaque objet avec son bouton « Ajouter des photos » : tu ranges toi-même
+1 ou plusieurs photos par objet (la première est la photo principale) et tu peux retirer une photo mal placée. Sans liste, tu choisis
+toutes tes photos d’un coup et Claude les répartit d’après l’ordre de prise de vue. Claude reçoit ensuite les photos, objet par objet.</li>
 </ul>
 <h2>Exemples de demandes</h2>
 <ul>
 <li>« Montre-moi mes annonces qui contiennent “iPhone 12” et leur prix. »</li>
 <li>« Baisse de 10 % le prix de toutes mes coques iPhone 12, montre-moi l’aperçu avant. »</li>
 <li>« Crée une annonce pour ce chargeur USB-C 20 W neuf avec ces photos (adresses https). »</li>
-<li>« J’ai 20 objets à mettre en vente : donne-moi un lien pour envoyer mes photos, puis prépare les annonces. »</li>
+<li>« J’ai 20 objets à mettre en vente : lampe, vase bleu, casque… Donne-moi un lien pour envoyer mes photos objet par objet,
+puis prépare les annonces. »</li>
 <li>« Annule la dernière modification de prix. »</li>
 </ul>
 <h2>Limites</h2>
@@ -275,8 +277,10 @@ export function supportPage(settings: RemoteSettings): string {
 
 /**
  * Page d'envoi de photos en lot. Le secret du lot est dans le fragment de l'adresse (#…) : il n'est
- * lu que par le script de la page et envoyé dans l'en-tête X-Lot. Chaque photo est réduite dans le
- * navigateur (1600 px pour eBay, miniature 320 px), avec sa date de prise de vue (EXIF si présente).
+ * lu que par le script de la page et envoyé dans l'en-tête X-Lot. Avec une liste d'objets, une section
+ * par objet (bouton d'ajout, photos rangées dans l'ordre, retrait possible) ; sinon, photos en vrac.
+ * Chaque photo est réduite dans le navigateur (1600 px pour eBay, miniature 320 px), avec sa date de
+ * prise de vue (EXIF si présente).
  */
 export function photoUploadPage(settings: RemoteSettings, nonce: string): string {
   return layout(
@@ -284,13 +288,18 @@ export function photoUploadPage(settings: RemoteSettings, nonce: string): string
     'Envoyer des photos',
     `<h1>Envoyer tes photos</h1>
 <div class="card">
-<p>Choisis <strong>toutes tes photos d’un coup</strong> (100 au maximum). Elles sont réduites sur ton appareil, puis déposées sur eBay.
+<p id="intro">Choisis <strong>toutes tes photos d’un coup</strong> (100 au maximum). Elles sont réduites sur ton appareil, puis déposées sur eBay.
 Prends les photos objet par objet : Claude s’appuie sur l’ordre et l’heure de prise de vue pour les répartir.</p>
+<p id="summary" style="display:none;font-weight:600"></p>
+<p id="status" aria-live="polite">Chargement…</p>
+<p id="error" role="alert" style="display:none;color:#b00020"></p>
+</div>
+<div id="free" style="display:none">
 <p><label class="primary" id="pick" style="display:inline-block;padding:12px 20px;border-radius:8px;cursor:pointer">Choisir les photos
 <input id="files" type="file" accept="image/*" multiple style="display:none"></label></p>
-<p id="status" aria-live="polite"></p>
-</div>
 <div id="list" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px"></div>
+</div>
+<div id="objets" style="display:none"></div>
 <p id="done" class="card" style="display:none"><strong>C’est envoyé !</strong> Retourne dans Claude et dis « c’est envoyé ».</p>
 <script nonce="${escapeHtml(nonce)}">${PHOTO_SCRIPT}</script>`
   )
@@ -298,16 +307,36 @@ Prends les photos objet par objet : Claude s’appuie sur l’ordre et l’heure
 
 const PHOTO_SCRIPT = `(function () {
   var secret = location.hash.slice(1);
-  var input = document.getElementById('files');
+  // Nouveau lien collé dans le même onglet : seul le fragment change, la page doit repartir de zéro.
+  window.addEventListener('hashchange', function () { location.reload(); });
   var statusEl = document.getElementById('status');
-  var list = document.getElementById('list');
+  var errorEl = document.getElementById('error');
+  var introEl = document.getElementById('intro');
+  var summaryEl = document.getElementById('summary');
+  var freeEl = document.getElementById('free');
+  var sectionsEl = document.getElementById('objets');
   var doneEl = document.getElementById('done');
-  var sent = 0, failed = 0, total = 0, running = 0, queue = [];
+  var objets = [], groups = {}, items = [], queue = [], running = 0, nextRang = 0, maxPhotos = 100, stopped = false;
   function say(t) { statusEl.textContent = t; }
+  function showError(t) { errorEl.textContent = t; errorEl.style.display = t ? 'block' : 'none'; }
+  function fail(t) {
+    say(t);
+    freeEl.style.display = 'none';
+    sectionsEl.style.display = 'none';
+    summaryEl.style.display = 'none';
+  }
   if (!/^[A-Za-z0-9_-]{32,64}$/.test(secret)) {
-    say('Lien incomplet : rouvre le lien donné par Claude.');
-    document.getElementById('pick').style.display = 'none';
+    fail('Lien incomplet : rouvre le lien donné par Claude.');
     return;
+  }
+  function api(method, path, body) {
+    var opts = { method: method, headers: { 'X-Lot': secret } };
+    if (body) { opts.headers['Content-Type'] = 'application/json'; opts.body = body; }
+    return fetch(path, opts).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (data) { return { ok: res.ok, status: res.status, data: data }; });
+    }, function () {
+      return { ok: false, status: 0, data: { erreur: 'Pas de connexion : vérifie ton réseau puis réessaie.' } };
+    });
   }
   function exifDate(file) {
     return file.slice(0, 262144).arrayBuffer().then(function (ab) {
@@ -360,76 +389,216 @@ const PHOTO_SCRIPT = `(function () {
     c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
     return c.toDataURL('image/jpeg', quality).split(',')[1];
   }
-  function tile(url) {
+  function makeGrid() {
+    var grid = document.createElement('div');
+    grid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px;margin:12px 0';
+    return grid;
+  }
+  function picker(label, onFiles) {
+    var lab = document.createElement('label');
+    lab.className = 'primary';
+    lab.style.cssText = 'display:inline-block;padding:10px 16px;border-radius:8px;cursor:pointer';
+    lab.textContent = label;
+    var input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.multiple = true;
+    input.style.display = 'none';
+    input.addEventListener('change', function () {
+      var files = Array.prototype.slice.call(input.files || []);
+      input.value = '';
+      if (files.length) onFiles(files);
+    });
+    lab.appendChild(input);
+    return lab;
+  }
+  function section(numero, nom, canAdd) {
+    var sec = document.createElement('section');
+    sec.className = 'card';
+    sec.style.margin = '16px 0';
+    var head = document.createElement('div');
+    head.style.cssText = 'display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap';
+    var title = document.createElement('strong');
+    title.textContent = numero ? numero + '. ' + nom : nom;
+    var count = document.createElement('span');
+    count.style.fontSize = '.9rem';
+    head.appendChild(title);
+    head.appendChild(count);
+    sec.appendChild(head);
+    var g = { objet: numero, nom: nom, grid: makeGrid(), count: count, ok: 0, pending: 0 };
+    sec.appendChild(g.grid);
+    if (canAdd) sec.appendChild(picker('Ajouter des photos', function (files) { addFiles(files, g); }));
+    sectionsEl.appendChild(sec);
+    groups[numero || 'x'] = g;
+    return g;
+  }
+  function paint(it) {
+    var text = { attente: 'en attente', envoi: 'envoi…', ok: it.principal && objets.length ? '✓ principale' : '✓', echec: it.error || 'échec' };
+    it.badge.textContent = it.busy ? 'retrait…' : text[it.status];
+    it.img.style.opacity = it.status === 'ok' && !it.busy ? '1' : '.45';
+    it.del.style.display = it.status === 'envoi' || it.busy ? 'none' : 'block';
+  }
+  function tile(it, src) {
     var box = document.createElement('div');
     box.style.cssText = 'position:relative;aspect-ratio:1;border-radius:8px;overflow:hidden;background:#f5f5f7';
     var img = document.createElement('img');
-    img.src = url;
+    if (src) img.src = src;
     img.alt = '';
-    img.style.cssText = 'width:100%;height:100%;object-fit:cover;opacity:.45';
+    img.style.cssText = 'width:100%;height:100%;object-fit:cover';
     var badge = document.createElement('span');
     badge.style.cssText = 'position:absolute;left:4px;bottom:4px;font-size:.75rem;background:#fff;border-radius:4px;padding:1px 4px';
-    badge.textContent = 'en attente';
-    box.appendChild(img); box.appendChild(badge); list.appendChild(box);
-    return { img: img, badge: badge };
+    var del = document.createElement('button');
+    del.type = 'button';
+    del.textContent = '×';
+    del.title = 'Retirer cette photo';
+    del.setAttribute('aria-label', 'Retirer cette photo');
+    del.style.cssText = 'position:absolute;right:4px;top:4px;width:30px;height:30px;padding:0;border:none;border-radius:50%;background:rgba(0,0,0,.65);color:#fff;font-size:20px;line-height:30px';
+    del.addEventListener('click', function () { removeItem(it); });
+    box.appendChild(img);
+    box.appendChild(badge);
+    box.appendChild(del);
+    it.box = box; it.img = img; it.badge = badge; it.del = del;
+    it.group.grid.appendChild(box);
   }
-  function progress() {
-    say(sent + ' / ' + total + ' photo(s) envoyée(s)' + (failed ? ' · ' + failed + ' échec(s)' : ''));
-    if (running === 0 && queue.length === 0 && sent + failed === total) {
-      if (sent > 0) doneEl.style.display = 'block';
-      say(sent + ' photo(s) envoyée(s) sur ' + total + (failed ? ' · ' + failed + ' échec(s) : réessaie ces photos.' : '.'));
-    }
+  function forget(it) {
+    items = items.filter(function (x) { return x !== it; });
+    queue = queue.filter(function (x) { return x !== it; });
+    if (it.box.parentNode) it.box.parentNode.removeChild(it.box);
+    if (it.url) URL.revokeObjectURL(it.url);
+    refresh();
   }
-  function send(body) {
-    return fetch('/photos/envoi', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Lot': secret }, body: body })
-      .then(function (res) {
-        return res.json().catch(function () { return {}; }).then(function (data) { return { ok: res.ok, status: res.status, data: data }; });
-      });
-  }
-  function one(item) {
-    running++;
-    item.view.badge.textContent = 'envoi…';
-    return loadImage(item.url).then(function (img) {
-      var body = JSON.stringify({ image: toJpeg(img, 1600, 0.88), miniature: toJpeg(img, 320, 0.6), nom: item.file.name, prisLe: item.prisLe });
-      return send(body).then(function (r) {
-        if (!r.ok && r.status >= 500) return send(body);
-        return r;
-      });
-    }).then(function (r) {
-      if (r.ok) { sent++; item.view.badge.textContent = '✓'; item.view.img.style.opacity = '1'; }
-      else {
-        failed++;
-        item.view.badge.textContent = 'échec';
-        if (r.data && r.data.erreur) say(r.data.erreur);
-        if (r.status === 410) { failed += queue.length; queue.forEach(function (q) { q.view.badge.textContent = 'non envoyée'; }); queue.length = 0; }
-      }
-    }, function () {
-      failed++;
-      item.view.badge.textContent = 'format non lu';
-    }).then(function () {
-      running--;
-      URL.revokeObjectURL(item.url);
-      progress();
-      next();
+  function removeItem(it) {
+    if (it.status === 'envoi' || it.busy) return;
+    if (it.status !== 'ok') { forget(it); return; }
+    it.busy = true;
+    paint(it);
+    api('DELETE', '/photos/envoi/' + encodeURIComponent(it.id)).then(function (r) {
+      if (r.ok) { showError(''); forget(it); return; }
+      it.busy = false;
+      paint(it);
+      showError((r.data && r.data.erreur) || 'Impossible de retirer cette photo : réessaie.');
     });
   }
-  function next() {
-    while (running < 2 && queue.length) one(queue.shift());
+  function refresh() {
+    var c = { attente: 0, envoi: 0, ok: 0, echec: 0 };
+    items.forEach(function (it) { c[it.status]++; });
+    Object.keys(groups).forEach(function (k) {
+      var g = groups[k];
+      var mine = items.filter(function (it) { return it.group === g; });
+      var first = mine.filter(function (it) { return it.status !== 'echec'; })[0];
+      g.ok = 0; g.pending = 0;
+      mine.forEach(function (it) {
+        it.principal = it === first;
+        if (it.status === 'ok') g.ok++;
+        if (it.status === 'attente' || it.status === 'envoi') g.pending++;
+        paint(it);
+      });
+      if (g.count) {
+        g.count.textContent = g.ok ? g.ok + ' photo' + (g.ok > 1 ? 's' : '') + (g.pending ? ' · envoi en cours' : '') : g.pending ? 'envoi en cours' : 'aucune photo';
+        g.count.style.color = g.ok ? '#1d7a3a' : g.pending ? '#6e6e73' : '#b45309';
+      }
+    });
+    var pending = c.attente + c.envoi;
+    say(items.length ? c.ok + ' photo(s) envoyée(s)' + (pending ? ' · ' + pending + ' en cours' : '') + (c.echec ? ' · ' + c.echec + ' échec(s) : retire-les ou réessaie' : '') : (objets.length ? 'Aucune photo pour l’instant.' : ''));
+    if (objets.length) {
+      var missing = [];
+      for (var i = 1; i <= objets.length; i++) { var g = groups[i]; if (!g.ok && !g.pending) missing.push(i + '. ' + g.nom); }
+      var withPhotos = objets.length - missing.length;
+      summaryEl.textContent = withPhotos + ' objet(s) sur ' + objets.length + ' ont des photos.' +
+        (missing.length ? ' Il manque : ' + missing.slice(0, 8).join(', ') + (missing.length > 8 ? ' et ' + (missing.length - 8) + ' autre(s)' : '') + '.' : ' Tous les objets ont au moins une photo.');
+    }
+    doneEl.style.display = !pending && c.ok > 0 ? 'block' : 'none';
   }
-  input.addEventListener('change', function () {
-    var files = Array.prototype.slice.call(input.files || []);
-    input.value = '';
-    if (!files.length) return;
+  function stop() {
+    stopped = true;
+    queue.forEach(function (q) { q.status = 'echec'; q.error = 'non envoyée'; });
+    queue = [];
+  }
+  function one(it) {
+    running++;
+    it.status = 'envoi';
+    paint(it);
+    var mini = null;
+    loadImage(it.url).then(function (img) {
+      mini = toJpeg(img, 320, 0.6);
+      var body = JSON.stringify({ image: toJpeg(img, 1600, 0.88), miniature: mini, nom: it.file.name, prisLe: it.prisLe, objet: it.objet, rang: it.rang });
+      return api('POST', '/photos/envoi', body).then(function (r) {
+        return !r.ok && r.status >= 500 ? api('POST', '/photos/envoi', body) : r;
+      });
+    }, function () {
+      return { ok: false, status: -1, data: {} };
+    }).then(function (r) {
+      if (r.ok) {
+        it.status = 'ok';
+        it.id = r.data.id;
+        if (mini) { it.img.src = 'data:image/jpeg;base64,' + mini; URL.revokeObjectURL(it.url); it.url = null; }
+      } else {
+        it.status = 'echec';
+        it.error = r.status === -1 ? 'format non lu' : 'échec';
+        if (r.data && r.data.erreur) showError(r.data.erreur);
+        if (r.status === 410 || r.status === 401) stop();
+      }
+      running--;
+      refresh();
+      pump();
+    });
+  }
+  function pump() {
+    while (running < 2 && queue.length && !stopped) one(queue.shift());
+  }
+  function addFiles(files, g) {
+    if (stopped) return;
+    var room = maxPhotos - items.filter(function (it) { return it.status !== 'echec'; }).length;
+    if (room <= 0) { showError(maxPhotos + ' photos maximum par lien : demande un nouveau lien à Claude.'); return; }
+    showError(files.length > room ? 'Seulement ' + room + ' photo(s) ajoutée(s) : ' + maxPhotos + ' au maximum par lien.' : '');
+    files = files.slice(0, room);
     doneEl.style.display = 'none';
     say('Préparation de ' + files.length + ' photo(s)…');
     Promise.all(files.map(function (f) {
       return exifDate(f).then(function (d) { return { file: f, prisLe: d || f.lastModified || null }; });
-    })).then(function (items) {
-      items.sort(function (a, b) { return (a.prisLe || 0) - (b.prisLe || 0); });
-      items.forEach(function (it) { it.url = URL.createObjectURL(it.file); it.view = tile(it.url); queue.push(it); });
-      total += items.length;
-      progress();
-      next();
+    })).then(function (list) {
+      list.sort(function (a, b) { return (a.prisLe || 0) - (b.prisLe || 0); });
+      list.forEach(function (x) {
+        var it = { group: g, objet: g.objet, rang: nextRang++, status: 'attente', file: x.file, prisLe: x.prisLe, url: URL.createObjectURL(x.file) };
+        items.push(it);
+        tile(it, it.url);
+        queue.push(it);
+      });
+      refresh();
+      pump();
     });
+  }
+  api('GET', '/photos/lot').then(function (r) {
+    if (!r.ok) { fail((r.data && r.data.erreur) || 'Lien indisponible : demande un nouveau lien à Claude.'); return; }
+    var st = r.data;
+    objets = st.objets || [];
+    maxPhotos = st.maxPhotos || 100;
+    if (objets.length) {
+      introEl.textContent = 'Pour chaque objet, touche « Ajouter des photos » et choisis ses photos (1 ou plusieurs). ' +
+        'La première photo d’un objet sera sa photo principale. Une photo au mauvais endroit ? Touche × pour la retirer.';
+      objets.forEach(function (nom, i) { section(i + 1, nom, true); });
+      summaryEl.style.display = 'block';
+      sectionsEl.style.display = 'block';
+    } else {
+      groups.x = { objet: null, nom: '', grid: document.getElementById('list'), count: null, ok: 0, pending: 0 };
+      document.getElementById('files').addEventListener('change', function () {
+        var input = document.getElementById('files');
+        var files = Array.prototype.slice.call(input.files || []);
+        input.value = '';
+        if (files.length) addFiles(files, groups.x);
+      });
+      freeEl.style.display = 'block';
+    }
+    var known = (st.photos || []).slice().sort(function (a, b) {
+      return (a.rang === null ? Infinity : a.rang) - (b.rang === null ? Infinity : b.rang);
+    });
+    known.forEach(function (p) {
+      var g = (p.objet && groups[p.objet]) || groups.x || section(null, 'Photos sans objet', false);
+      var it = { group: g, objet: p.objet, rang: p.rang, status: 'ok', id: p.id };
+      items.push(it);
+      tile(it, p.miniature);
+      if (typeof p.rang === 'number' && p.rang >= nextRang) nextRang = p.rang + 1;
+    });
+    refresh();
   });
 })();`

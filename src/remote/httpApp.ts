@@ -334,10 +334,34 @@ export function createRemoteApp(options: RemoteAppOptions): RemoteApp {
     sendHtml(res, 200, photoUploadPage(settings, nonce))
   })
 
+  const photoError = (res: express.Response, err: unknown): void => {
+    const message = safe(errorMessage(err))
+    if (err instanceof LotUnavailableError) res.status(410).json({ erreur: message })
+    else if (err instanceof UserInputError) res.status(400).json({ erreur: message })
+    else if (err instanceof NotLoggedInError) res.status(401).json({ erreur: 'Ta connexion eBay a expiré : reconnecte ListingFlow dans Claude.' })
+    else if (err instanceof EbayRateLimitError) res.status(429).json({ erreur: 'Limite d’appels eBay atteinte : réessaie plus tard.' })
+    else if (err instanceof EbayApiError) res.status(502).json({ erreur: `eBay a refusé la photo : ${message}` })
+    else {
+      log(`[photos] ${message}`)
+      res.status(500).json({ erreur: 'Erreur inattendue : réessaie dans un instant.' })
+    }
+  }
+
+  // État du lien pour la page : liste des objets et photos déjà reçues (pour reprendre après un rechargement).
+  server.get('/photos/lot', async (req, res) => {
+    res.set('Cache-Control', 'no-store')
+    try {
+      res.json(await photoLots.state(req.get('x-lot') ?? ''))
+    } catch (err) {
+      photoError(res, err)
+    }
+  })
+
   // Photo réduite (≤ 3 Mo) en base64 : sous la limite de 4,5 Mo des requêtes Vercel.
   server.post('/photos/envoi', express.json({ limit: '4400kb' }), async (req, res) => {
     const body = (req.body ?? {}) as Record<string, unknown>
     const text = (v: unknown) => (typeof v === 'string' ? v : undefined)
+    const num = (v: unknown) => (typeof v === 'number' ? v : null)
     const image = text(body.image)
     if (!image) {
       res.status(400).json({ erreur: 'Photo manquante.' })
@@ -351,22 +375,24 @@ export function createRemoteApp(options: RemoteAppOptions): RemoteApp {
           image: Buffer.from(image, 'base64'),
           miniature: miniature ? Buffer.from(miniature, 'base64') : undefined,
           nom: text(body.nom),
-          prisLe: typeof body.prisLe === 'number' ? body.prisLe : null
+          prisLe: num(body.prisLe),
+          objet: num(body.objet),
+          rang: num(body.rang)
         },
         async (sellerId) => (await tenants.get(sellerId)).deps.ctx
       )
       res.json(result)
     } catch (err) {
-      const message = safe(errorMessage(err))
-      if (err instanceof LotUnavailableError) res.status(410).json({ erreur: message })
-      else if (err instanceof UserInputError) res.status(400).json({ erreur: message })
-      else if (err instanceof NotLoggedInError) res.status(401).json({ erreur: 'Ta connexion eBay a expiré : reconnecte ListingFlow dans Claude.' })
-      else if (err instanceof EbayRateLimitError) res.status(429).json({ erreur: 'Limite d’appels eBay atteinte : réessaie plus tard.' })
-      else if (err instanceof EbayApiError) res.status(502).json({ erreur: `eBay a refusé la photo : ${message}` })
-      else {
-        log(`[photos] ${message}`)
-        res.status(500).json({ erreur: 'Erreur inattendue : réessaie dans un instant.' })
-      }
+      photoError(res, err)
+    }
+  })
+
+  // Retrait d'une photo mal placée : elle n'est plus proposée à Claude (la copie chez eBay expire seule).
+  server.delete('/photos/envoi/:id', async (req, res) => {
+    try {
+      res.json(await photoLots.remove(req.get('x-lot') ?? '', req.params.id))
+    } catch (err) {
+      photoError(res, err)
     }
   })
 
