@@ -112,12 +112,16 @@ export function documentationPage(settings: RemoteSettings): string {
 <li><strong>quota_api</strong>, <strong>etat_operation</strong> : quotas eBay et suivi des opérations longues.</li>
 <li><strong>creer_annonces</strong>, <strong>modifier_annonces</strong>, <strong>annuler_modification</strong> : écritures, toujours en deux temps
 (aperçu puis confirmation explicite), avec sauvegarde et annulation possible.</li>
+<li><strong>envoyer_photos</strong>, <strong>photos_recues</strong> : envoi de photos en lot. Claude te donne un lien ; tu y choisis toutes tes
+photos d’un coup (depuis ton téléphone ou ton ordinateur) ; Claude voit ensuite leurs miniatures, numérotées dans l’ordre de prise de vue,
+et les répartit entre tes annonces.</li>
 </ul>
 <h2>Exemples de demandes</h2>
 <ul>
 <li>« Montre-moi mes annonces qui contiennent “iPhone 12” et leur prix. »</li>
 <li>« Baisse de 10 % le prix de toutes mes coques iPhone 12, montre-moi l’aperçu avant. »</li>
 <li>« Crée une annonce pour ce chargeur USB-C 20 W neuf avec ces photos (adresses https). »</li>
+<li>« J’ai 20 objets à mettre en vente : donne-moi un lien pour envoyer mes photos, puis prépare les annonces. »</li>
 <li>« Annule la dernière modification de prix. »</li>
 </ul>
 <h2>Limites</h2>
@@ -126,7 +130,8 @@ export function documentationPage(settings: RemoteSettings): string {
 sont listées par etat_operation et n’ont pas été modifiées : il suffit de relancer pour elles (nouvel aperçu et confirmation).</li>
 <li>${settings.userDailyCallLimit} appels eBay au maximum par compte et par jour (remise à zéro à minuit UTC).</li>
 <li>Annonces à variantes : lecture seule.</li>
-<li>Photos : adresses https publiques uniquement.</li>
+<li>Photos : adresses https publiques, ou envoi par le lien d’envoi (100 photos au maximum par lien, lien valable 3 heures,
+miniatures effacées après 24 heures).</li>
 <li>Une publication qui entraînerait des frais d’insertion eBay est bloquée, sauf accord explicite.</li></ul>
 <h2>Dépannage</h2>
 <ul><li>« Reconnecte le connecteur » : Claude → Paramètres → Connecteurs → ce connecteur → Déconnecter puis Se connecter.</li>
@@ -152,6 +157,9 @@ export function privacyPage(settings: RemoteSettings): string {
 <li><strong>Jetons de connexion Claude</strong> : conservés uniquement sous forme d’empreinte (non réversible).</li>
 <li><strong>Sauvegardes d’annonces</strong> : état des champs modifiés avant chaque modification, pour permettre l’annulation.</li>
 <li><strong>Journal des opérations</strong> : résumé des créations et modifications (identifiants d’annonces, statut).</li>
+<li><strong>Photos envoyées par un lien d’envoi</strong> : chaque photo est transmise directement à eBay (hébergement des photos d’annonces) et n’est
+pas conservée par le service ; seuls son adresse eBay, son nom de fichier, sa date de prise de vue et une miniature (320 pixels) sont gardés,
+pour que Claude puisse répartir les photos entre tes annonces.</li>
 <li><strong>Compteurs d’usage</strong> : nombre d’appels eBay du jour, pour appliquer les limites d’usage.</li>
 <li><strong>Données techniques</strong> : adresse IP et journal des requêtes (méthode, chemin, code de réponse, durée), traités par l’hébergeur pour la sécurité et le bon fonctionnement.</li>
 </ul>
@@ -165,6 +173,7 @@ Il ne dépose aucun cookie.</p>
 <ul><li>Sauvegardes et journal des opérations : 30 jours.</li>
 <li>Jetons de confirmation : 10 minutes ; codes de connexion : 5 minutes ; jetons d’accès Claude : 1 heure ; jetons de renouvellement Claude : 60 jours.</li>
 <li>Compteurs d’usage : 2 jours.</li>
+<li>Lots de photos envoyées par lien (adresses eBay, noms, dates et miniatures) : 24 heures ; le lien d’envoi expire après 3 heures.</li>
 <li>Jetons eBay, profil et date de dernière utilisation : jusqu’à ta demande de suppression, la révocation de l’accès chez eBay,
 la suppression de ton compte eBay, ou au plus tard <strong>12 mois sans utilisation</strong> du service (effacement automatique de toutes tes données).</li>
 <li>Journaux d’exécution du service chez l’hébergeur (Vercel) : 1 jour. Vercel peut conserver ses propres journaux de sécurité selon sa politique de confidentialité.</li></ul>
@@ -263,3 +272,164 @@ export function supportPage(settings: RemoteSettings): string {
 <p>Indique l’heure du problème et, si possible, l’identifiant d’opération (op-…). N’envoie jamais de mot de passe ni de code de connexion.</p></div>`
   )
 }
+
+/**
+ * Page d'envoi de photos en lot. Le secret du lot est dans le fragment de l'adresse (#…) : il n'est
+ * lu que par le script de la page et envoyé dans l'en-tête X-Lot. Chaque photo est réduite dans le
+ * navigateur (1600 px pour eBay, miniature 320 px), avec sa date de prise de vue (EXIF si présente).
+ */
+export function photoUploadPage(settings: RemoteSettings, nonce: string): string {
+  return layout(
+    settings,
+    'Envoyer des photos',
+    `<h1>Envoyer tes photos</h1>
+<div class="card">
+<p>Choisis <strong>toutes tes photos d’un coup</strong> (100 au maximum). Elles sont réduites sur ton appareil, puis déposées sur eBay.
+Prends les photos objet par objet : Claude s’appuie sur l’ordre et l’heure de prise de vue pour les répartir.</p>
+<p><label class="primary" id="pick" style="display:inline-block;padding:12px 20px;border-radius:8px;cursor:pointer">Choisir les photos
+<input id="files" type="file" accept="image/*" multiple style="display:none"></label></p>
+<p id="status" aria-live="polite"></p>
+</div>
+<div id="list" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px"></div>
+<p id="done" class="card" style="display:none"><strong>C’est envoyé !</strong> Retourne dans Claude et dis « c’est envoyé ».</p>
+<script nonce="${escapeHtml(nonce)}">${PHOTO_SCRIPT}</script>`
+  )
+}
+
+const PHOTO_SCRIPT = `(function () {
+  var secret = location.hash.slice(1);
+  var input = document.getElementById('files');
+  var statusEl = document.getElementById('status');
+  var list = document.getElementById('list');
+  var doneEl = document.getElementById('done');
+  var sent = 0, failed = 0, total = 0, running = 0, queue = [];
+  function say(t) { statusEl.textContent = t; }
+  if (!/^[A-Za-z0-9_-]{32,64}$/.test(secret)) {
+    say('Lien incomplet : rouvre le lien donné par Claude.');
+    document.getElementById('pick').style.display = 'none';
+    return;
+  }
+  function exifDate(file) {
+    return file.slice(0, 262144).arrayBuffer().then(function (ab) {
+      try {
+        var v = new DataView(ab);
+        if (v.getUint16(0) !== 0xFFD8) return null;
+        var off = 2;
+        while (off + 4 < v.byteLength) {
+          var marker = v.getUint16(off), len = v.getUint16(off + 2);
+          if (marker === 0xFFE1 && v.getUint32(off + 4) === 0x45786966) {
+            var t = off + 10, le = v.getUint16(t) === 0x4949;
+            var u16 = function (p) { return v.getUint16(t + p, le); };
+            var u32 = function (p) { return v.getUint32(t + p, le); };
+            var find = function (start, tag) {
+              var n = u16(start);
+              for (var k = 0; k < n; k++) { var e = start + 2 + k * 12; if (u16(e) === tag) return e; }
+              return -1;
+            };
+            var e = find(u32(4), 0x8769);
+            if (e < 0) return null;
+            var ifd = u32(e + 8);
+            var d = find(ifd, 0x9003);
+            if (d < 0) d = find(ifd, 0x9004);
+            if (d < 0) return null;
+            var p = u32(d + 8), s = '';
+            for (var i = 0; i < 19; i++) s += String.fromCharCode(v.getUint8(t + p + i));
+            var m = /^(\\d{4}):(\\d\\d):(\\d\\d) (\\d\\d):(\\d\\d):(\\d\\d)$/.exec(s);
+            return m ? new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime() : null;
+          }
+          if ((marker & 0xFF00) !== 0xFF00) return null;
+          off += 2 + len;
+        }
+      } catch (err) { return null; }
+      return null;
+    }, function () { return null; });
+  }
+  function loadImage(url) {
+    return new Promise(function (resolve, reject) {
+      var img = new Image();
+      img.onload = function () { resolve(img); };
+      img.onerror = function () { reject(new Error('format')); };
+      img.src = url;
+    });
+  }
+  function toJpeg(img, max, quality) {
+    var w = img.naturalWidth, h = img.naturalHeight, scale = Math.min(1, max / Math.max(w, h));
+    var c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(w * scale));
+    c.height = Math.max(1, Math.round(h * scale));
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    return c.toDataURL('image/jpeg', quality).split(',')[1];
+  }
+  function tile(url) {
+    var box = document.createElement('div');
+    box.style.cssText = 'position:relative;aspect-ratio:1;border-radius:8px;overflow:hidden;background:#f5f5f7';
+    var img = document.createElement('img');
+    img.src = url;
+    img.alt = '';
+    img.style.cssText = 'width:100%;height:100%;object-fit:cover;opacity:.45';
+    var badge = document.createElement('span');
+    badge.style.cssText = 'position:absolute;left:4px;bottom:4px;font-size:.75rem;background:#fff;border-radius:4px;padding:1px 4px';
+    badge.textContent = 'en attente';
+    box.appendChild(img); box.appendChild(badge); list.appendChild(box);
+    return { img: img, badge: badge };
+  }
+  function progress() {
+    say(sent + ' / ' + total + ' photo(s) envoyée(s)' + (failed ? ' · ' + failed + ' échec(s)' : ''));
+    if (running === 0 && queue.length === 0 && sent + failed === total) {
+      if (sent > 0) doneEl.style.display = 'block';
+      say(sent + ' photo(s) envoyée(s) sur ' + total + (failed ? ' · ' + failed + ' échec(s) : réessaie ces photos.' : '.'));
+    }
+  }
+  function send(body) {
+    return fetch('/photos/envoi', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Lot': secret }, body: body })
+      .then(function (res) {
+        return res.json().catch(function () { return {}; }).then(function (data) { return { ok: res.ok, status: res.status, data: data }; });
+      });
+  }
+  function one(item) {
+    running++;
+    item.view.badge.textContent = 'envoi…';
+    return loadImage(item.url).then(function (img) {
+      var body = JSON.stringify({ image: toJpeg(img, 1600, 0.88), miniature: toJpeg(img, 320, 0.6), nom: item.file.name, prisLe: item.prisLe });
+      return send(body).then(function (r) {
+        if (!r.ok && r.status >= 500) return send(body);
+        return r;
+      });
+    }).then(function (r) {
+      if (r.ok) { sent++; item.view.badge.textContent = '✓'; item.view.img.style.opacity = '1'; }
+      else {
+        failed++;
+        item.view.badge.textContent = 'échec';
+        if (r.data && r.data.erreur) say(r.data.erreur);
+        if (r.status === 410) { failed += queue.length; queue.forEach(function (q) { q.view.badge.textContent = 'non envoyée'; }); queue.length = 0; }
+      }
+    }, function () {
+      failed++;
+      item.view.badge.textContent = 'format non lu';
+    }).then(function () {
+      running--;
+      URL.revokeObjectURL(item.url);
+      progress();
+      next();
+    });
+  }
+  function next() {
+    while (running < 2 && queue.length) one(queue.shift());
+  }
+  input.addEventListener('change', function () {
+    var files = Array.prototype.slice.call(input.files || []);
+    input.value = '';
+    if (!files.length) return;
+    doneEl.style.display = 'none';
+    say('Préparation de ' + files.length + ' photo(s)…');
+    Promise.all(files.map(function (f) {
+      return exifDate(f).then(function (d) { return { file: f, prisLe: d || f.lastModified || null }; });
+    })).then(function (items) {
+      items.sort(function (a, b) { return (a.prisLe || 0) - (b.prisLe || 0); });
+      items.forEach(function (it) { it.url = URL.createObjectURL(it.file); it.view = tile(it.url); queue.push(it); });
+      total += items.length;
+      progress();
+      next();
+    });
+  });
+})();`

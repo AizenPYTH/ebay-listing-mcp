@@ -281,12 +281,73 @@ describe('connecteur en ligne', () => {
 
     const mcp = await mcpClient(tokens.access_token)
     const list = await mcp.listTools()
-    expect(list.tools).toHaveLength(10)
-    expect(list.tools.every((t) => t.annotations?.title && (t.annotations.readOnlyHint === true || t.annotations.destructiveHint === true))).toBe(true)
+    expect(list.tools).toHaveLength(12)
+    expect(
+      list.tools.every((t) => t.annotations?.title && typeof t.annotations.readOnlyHint === 'boolean' && typeof t.annotations.destructiveHint === 'boolean')
+    ).toBe(true)
+    // Écritures eBay : destructives ; création d'un lien d'envoi de photos : ajout seulement.
+    const hints = Object.fromEntries(list.tools.map((t) => [t.name, [t.annotations?.readOnlyHint, t.annotations?.destructiveHint]]))
+    for (const name of ['creer_annonces', 'modifier_annonces', 'annuler_modification']) expect(hints[name]).toEqual([false, true])
+    expect(hints.envoyer_photos).toEqual([false, false])
+    expect(hints.photos_recues).toEqual([true, false])
     const res = (await mcp.callTool({ name: 'chercher_annonces', arguments: { requete: 'iPhone' } })) as { content: Array<{ text: string }> }
     const text = res.content[0]?.text ?? ''
     expect(text).toContain('Coque iPhone 12 noire')
     for (const secret of [EBAY_ACCESS, EBAY_REFRESH, CLIENT_SECRET, tokens.access_token]) expect(text).not.toContain(secret)
+
+    // --- Photos en lot : lien, page, envoi de 2 photos, lecture des miniatures par Claude ----------
+    let uploaded = 0
+    fake.trading('UploadSiteHostedPictures', (req) => {
+      uploaded++
+      expect(req.headers['content-type']).toContain('multipart/form-data')
+      return { text: tradingOk('UploadSiteHostedPictures', `<SiteHostedPictureDetails><FullURL>https://i.ebayimg.com/images/g/lot${uploaded}/s-l1600.jpg</FullURL></SiteHostedPictureDetails>`) }
+    })
+    const created = JSON.parse(((await mcp.callTool({ name: 'envoyer_photos', arguments: {} })) as { content: Array<{ text: string }> }).content[0]?.text ?? '{}') as {
+      lot: string
+      lien: string
+      envoiDirect: { adresse: string; entetes: Record<string, string> }
+    }
+    const lotSecret = created.envoiDirect.entetes['X-Lot'] ?? ''
+    expect(created.lien).toBe(`${base}/photos#${lotSecret}`)
+    expect(created.envoiDirect.adresse).toBe(`${base}/photos/envoi`)
+    const page = await localFetch(`${base}/photos`)
+    expect(page.status).toBe(200)
+    const csp = page.headers.get('content-security-policy') ?? ''
+    const nonce = /'nonce-([^']+)'/.exec(csp)?.[1] ?? ''
+    expect(nonce).not.toBe('')
+    const pageHtml = await page.text()
+    expect(pageHtml).toContain(`<script nonce="${nonce}">`)
+    expect(pageHtml).toContain('Choisir les photos')
+
+    const jpeg = (fill: number) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(2000, fill)]).toString('base64')
+    const sendPhoto = (secret: string, body: Record<string, unknown>) =>
+      localFetch(`${base}/photos/envoi`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Lot': secret }, body: JSON.stringify(body) })
+    const t0 = Date.UTC(2026, 11, 10, 9, 0, 0)
+    // Reçues dans le désordre : numérotées ensuite dans l'ordre de prise de vue.
+    expect(await (await sendPhoto(lotSecret, { image: jpeg(2), miniature: jpeg(3), nom: 'IMG_0002.jpg', prisLe: t0 + 4000 })).json()).toEqual({ total: 1 })
+    expect(await (await sendPhoto(lotSecret, { image: jpeg(1), miniature: jpeg(4), nom: 'IMG_0001.jpg', prisLe: t0 })).json()).toEqual({ total: 2 })
+    expect((await sendPhoto('x'.repeat(40), { image: jpeg(1) })).status).toBe(410)
+    expect((await sendPhoto(lotSecret, { image: Buffer.from('pas une image').toString('base64') })).status).toBe(400)
+    expect(uploaded).toBe(2)
+
+    const received = (await mcp.callTool({ name: 'photos_recues', arguments: {} })) as {
+      content: Array<{ type: string; text?: string; data?: string; mimeType?: string }>
+    }
+    const listing = JSON.parse(received.content[0]?.text ?? '{}') as { lot: string; total: number; photos: Array<{ numero: number; nom: string; url: string; ecartSecondes: number | null }> }
+    expect(listing.lot).toBe(created.lot)
+    expect(listing.total).toBe(2)
+    expect(listing.photos.map((p) => [p.numero, p.nom, p.ecartSecondes])).toEqual([
+      [1, 'IMG_0001.jpg', null],
+      [2, 'IMG_0002.jpg', 4]
+    ])
+    expect(listing.photos[0]?.url).toBe('https://i.ebayimg.com/images/g/lot2/s-l1600.jpg')
+    expect(received.content.filter((c) => c.type === 'image').map((c) => [c.mimeType, c.data])).toEqual([
+      ['image/jpeg', jpeg(4)],
+      ['image/jpeg', jpeg(3)]
+    ])
+    expect(received.content.filter((c) => c.type === 'text').map((c) => c.text).slice(1)).toEqual(['Photo 1', 'Photo 2'])
+    // Le secret du lien n'est jamais stocké en clair.
+    expect(JSON.stringify(await pg.sql.query('SELECT * FROM lf_kv'))).not.toContain(lotSecret)
     await mcp.close()
 
     // Renouvellement : nouveau couple, l'ancien jeton de renouvellement ne sert plus.

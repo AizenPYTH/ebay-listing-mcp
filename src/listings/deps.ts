@@ -8,6 +8,7 @@ import type { QuotaService } from '../core/quota.js'
 import type { RateLimiter } from '../core/rateLimiter.js'
 import type { EbayContext } from '../ebay/context.js'
 import type { ActiveListingIndex } from './activeIndex.js'
+import type { PhotoLots } from '../remote/photoLots.js'
 import type { PictureStore } from './pictureStore.js'
 import type { SourceRegistry } from './sources.js'
 
@@ -26,4 +27,6 @@ export interface Deps {
   now: () => number
   /** Attente maximale d'une opération avant de rendre la main (ms). */
   waitMs: number
+  /** Lots de photos envoyées par lien (connecteur en ligne uniquement). */
+  photoLots?: PhotoLots
 }

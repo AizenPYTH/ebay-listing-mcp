@@ -4,11 +4,13 @@
  *  - /authorize, /token, /register, /revoke, /.well-known/… : serveur OAuth pour Claude (SDK MCP) ;
  *  - /consent, /ebay/callback : consentement puis connexion eBay du vendeur ;
  *  - /ebay/account-deletion : notifications eBay de suppression de compte ;
+ *  - /photos (page) et /photos/envoi : envoi de photos en lot par un lien à usage limité ;
  *  - pages publiques : /, /documentation, /confidentialite, /conditions, /mentions-legales, /support ;
  *  - /healthz (sans base) et /healthz/complet (vérifie la base) ; /cron/nettoyage (tâche planifiée).
  * Les journaux ne contiennent ni paramètres d'URL (codes), ni en-têtes d'authentification.
  * Aucun état n'est gardé sur le disque de l'instance : tout est dans la base partagée.
  */
+import { randomBytes } from 'node:crypto'
 import express, { type NextFunction, type Request, type Response } from 'express'
 import { mcpAuthRouter, getOAuthProtectedResourceMetadataUrl } from '@modelcontextprotocol/sdk/server/auth/router.js'
 import { requireBearerAuth } from '@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js'
@@ -16,14 +18,15 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import type { LoadedConfig } from '../config.js'
 import { tradingUsage } from '../core/callBudget.js'
 import { redactor as sharedRedactor } from '../core/redact.js'
-import { errorMessage } from '../errors.js'
+import { EbayApiError, EbayRateLimitError, errorMessage, NotLoggedInError, UserInputError } from '../errors.js'
 import { buildConsentUrl, exchangeCode, fetchIdentity, requestAppToken } from '../ebay/oauth.js'
 import { setLocalPicturesAllowed } from '../ebay/pictures.js'
 import type { TokenStore } from '../ebay/tokenStore.js'
 import { createMcpServer } from '../server.js'
 import { challengeResponse, EbaySignatureVerifier, parseDeletionNotification } from './accountDeletion.js'
 import { EbayOAuthProvider, SCOPE, type PendingAuthorization } from './oauthProvider.js'
-import { consentPage, documentationPage, homePage, legalNoticePage, messagePage, privacyPage, supportPage, termsPage } from './pages.js'
+import { consentPage, documentationPage, homePage, legalNoticePage, messagePage, photoUploadPage, privacyPage, supportPage, termsPage } from './pages.js'
+import { LotUnavailableError, PhotoLots } from './photoLots.js'
 import type { RemoteSettings } from './settings.js'
 import { sellerIdFor, Tenants } from './tenants.js'
 import type { SharedStore } from '../storage/docStore.js'
@@ -90,7 +93,9 @@ export function createRemoteApp(options: RemoteAppOptions): RemoteApp {
     },
     now
   )
+  const photoLots = new PhotoLots(store, settings.publicUrl.origin, now)
   const tenants = new Tenants(loaded, tokenStore, {
+    photoLots,
     fetchImpl,
     now: options.now,
     waitMs: options.waitMs ?? 40_000,
@@ -301,7 +306,7 @@ export function createRemoteApp(options: RemoteAppOptions): RemoteApp {
     try {
       await tenants.touch(sellerId).catch((err: unknown) => log(`[activité] ${safe(errorMessage(err))}`))
       const tenant = await tenants.get(sellerId)
-      const { server: mcp } = createMcpServer(async () => tenant.deps, tenant.redactor)
+      const { server: mcp } = createMcpServer(async () => tenant.deps, tenant.redactor, { photoLinks: true })
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })
       res.on('close', () => {
         void transport.close()
@@ -313,6 +318,54 @@ export function createRemoteApp(options: RemoteAppOptions): RemoteApp {
       log(`[mcp] ${safe(errorMessage(err))}`)
       if (!res.headersSent) {
         res.status(500).json({ jsonrpc: '2.0', error: { code: -32603, message: 'Le serveur n’a pas pu traiter la demande. Réessaie dans un instant.' }, id: null })
+      }
+    }
+  })
+
+  // --- Envoi de photos en lot ---------------------------------------------------------------------
+  // Le secret est dans le fragment de l'adresse (#…) : jamais dans le chemin, donc jamais dans les journaux.
+  server.get('/photos', (_req, res) => {
+    const nonce = randomBytes(16).toString('base64')
+    res.set({
+      'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
+      'Cache-Control': 'no-store',
+      'X-Robots-Tag': 'noindex'
+    })
+    sendHtml(res, 200, photoUploadPage(settings, nonce))
+  })
+
+  // Photo réduite (≤ 3 Mo) en base64 : sous la limite de 4,5 Mo des requêtes Vercel.
+  server.post('/photos/envoi', express.json({ limit: '4400kb' }), async (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>
+    const text = (v: unknown) => (typeof v === 'string' ? v : undefined)
+    const image = text(body.image)
+    if (!image) {
+      res.status(400).json({ erreur: 'Photo manquante.' })
+      return
+    }
+    try {
+      const miniature = text(body.miniature)
+      const result = await photoLots.receive(
+        req.get('x-lot') ?? '',
+        {
+          image: Buffer.from(image, 'base64'),
+          miniature: miniature ? Buffer.from(miniature, 'base64') : undefined,
+          nom: text(body.nom),
+          prisLe: typeof body.prisLe === 'number' ? body.prisLe : null
+        },
+        async (sellerId) => (await tenants.get(sellerId)).deps.ctx
+      )
+      res.json(result)
+    } catch (err) {
+      const message = safe(errorMessage(err))
+      if (err instanceof LotUnavailableError) res.status(410).json({ erreur: message })
+      else if (err instanceof UserInputError) res.status(400).json({ erreur: message })
+      else if (err instanceof NotLoggedInError) res.status(401).json({ erreur: 'Ta connexion eBay a expiré : reconnecte ListingFlow dans Claude.' })
+      else if (err instanceof EbayRateLimitError) res.status(429).json({ erreur: 'Limite d’appels eBay atteinte : réessaie plus tard.' })
+      else if (err instanceof EbayApiError) res.status(502).json({ erreur: `eBay a refusé la photo : ${message}` })
+      else {
+        log(`[photos] ${message}`)
+        res.status(500).json({ erreur: 'Erreur inattendue : réessaie dans un instant.' })
       }
     }
   })

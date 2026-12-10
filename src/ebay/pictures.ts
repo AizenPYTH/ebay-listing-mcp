@@ -115,11 +115,16 @@ const UPLOAD_OPTIONS = `  <PictureSet>Supersize</PictureSet>
 export async function uploadLocalPicture(ctx: EbayContext, path: string): Promise<string> {
   if (!localFilesAllowed) throw new UserInputError("Ce serveur en ligne n'accepte que des URL https publiques pour les photos.")
   const file = await readLocalPicture(path)
-  const name = pictureName(basename(path, extname(path)))
+  return uploadPictureData(ctx, file.data, basename(path, extname(path)), file.type, extname(path) || '.jpg')
+}
+
+/** Envoie une image reçue en mémoire (lien d'envoi de photos) sur eBay Picture Services. */
+export async function uploadPictureData(ctx: EbayContext, data: Buffer, rawName: string, contentType: string, extension = '.jpg'): Promise<string> {
+  const name = pictureName(rawName)
   const res = await tradingCall(ctx, 'UploadSiteHostedPictures', `  <PictureName>${escapeXml(name)}</PictureName>\n${UPLOAD_OPTIONS}`, {
-    data: file.data,
-    filename: `${name}${extname(path) || '.jpg'}`,
-    contentType: file.type
+    data,
+    filename: `${name}${extension}`,
+    contentType
   })
   return parseUploadResponse(res.xml)
 }

@@ -4,6 +4,7 @@
  * `sellers/<vendeur>` ; l'instance ne garde en mémoire qu'un cache, libéré après 30 minutes
  * d'inactivité (jamais pendant une opération en cours).
  */
+import type { PhotoLots } from './photoLots.js'
 import { createHash } from 'node:crypto'
 import { buildDeps, type RemoteStorage } from '../app.js'
 import type { LoadedConfig } from '../config.js'
@@ -46,6 +47,8 @@ export interface TenantOptions {
   storage: RemoteStorage
   /** Appelé quand eBay refuse la connexion du vendeur (jeton révoqué) : couper l'accès Claude. */
   onLoggedOut(sellerId: string): Promise<void>
+  /** Lots de photos envoyées par lien (partagé par tous les vendeurs, données rangées par vendeur). */
+  photoLots?: PhotoLots
 }
 
 export class Tenants {
@@ -89,6 +92,7 @@ export class Tenants {
       clock: this.options.now ? { now: this.options.now, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) } : undefined,
       loggedOut: { message: RECONNECT_MESSAGE, onLoggedOut: () => this.options.onLoggedOut(sellerId) }
     })
+    if (this.options.photoLots) deps.photoLots = this.options.photoLots
     await deps.operations.markInterrupted()
     return { deps, redactor }
   }

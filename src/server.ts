@@ -1,4 +1,4 @@
-/** Serveur MCP (stdio) : 10 outils. stdout est réservé au protocole ; les journaux vont sur stderr. */
+/** Serveur MCP (stdio) : 10 outils (12 en ligne, avec l'envoi de photos par lien). stdout est réservé au protocole ; les journaux vont sur stderr. */
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { buildDeps, type BuildOptions } from './app.js'
@@ -6,6 +6,7 @@ import { loadConfig } from './config.js'
 import { redactor as sharedRedactor } from './core/redact.js'
 import { errorMessage } from './errors.js'
 import type { Deps } from './listings/deps.js'
+import { registerPhotoTools } from './tools/photoTools.js'
 import { registerReadTools } from './tools/readTools.js'
 import { ToolRegistrar } from './tools/registrar.js'
 import { registerWriteTools } from './tools/writeTools.js'
@@ -21,11 +22,22 @@ export const INSTRUCTIONS = `Serveur eBay du vendeur : création d'annonces et m
 - Les opérations longues continuent en arrière-plan : suis-les avec etat_operation.
 - Chaque modification est sauvegardée et peut être annulée avec annuler_modification (operationId).`
 
-export function createMcpServer(getDeps: () => Promise<Deps>, redactor = sharedRedactor): { server: McpServer; tools: string[] } {
-  const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION }, { instructions: INSTRUCTIONS })
+/** Ajout propre au connecteur en ligne (photos envoyées par lien). */
+export const PHOTO_INSTRUCTIONS = `
+- Photos sans adresse https : envoyer_photos crée un lien où le vendeur dépose toutes ses photos d'un coup ; photos_recues
+  les montre ensuite numérotées (ordre et heure de prise de vue, miniatures) avec leur adresse eBay, pour les répartir entre les annonces.`
+
+export function createMcpServer(
+  getDeps: () => Promise<Deps>,
+  redactor = sharedRedactor,
+  options: { photoLinks?: boolean } = {}
+): { server: McpServer; tools: string[] } {
+  const instructions = options.photoLinks ? INSTRUCTIONS + PHOTO_INSTRUCTIONS : INSTRUCTIONS
+  const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION }, { instructions })
   const registrar = new ToolRegistrar(server, getDeps, redactor)
   registerReadTools(registrar)
   registerWriteTools(registrar)
+  if (options.photoLinks) registerPhotoTools(registrar)
   return { server, tools: registrar.names }
 }
 
