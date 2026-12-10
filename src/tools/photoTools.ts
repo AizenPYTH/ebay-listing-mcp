@@ -30,7 +30,8 @@ export function registerPhotoTools(r: ToolRegistrar): void {
         "ses photos (1 à plusieurs par objet, la première est la photo principale) et peut en retirer. Sans liste, il choisit toutes " +
         "ses photos d'un coup, en vrac. Chaque photo est réduite, puis déposée sur eBay. Renvoie le lien à donner au vendeur et " +
         "l'identifiant du lot (consultable avec photos_recues). " +
-        "Renvoie aussi l'adresse d'envoi direct (POST JSON) pour un envoi par programme.",
+        "Le lien s'ouvre sur ordinateur ou sur téléphone ; sur ordinateur, la page affiche aussi un QR code à scanner avec le " +
+        "téléphone pour y ouvrir la même page. Renvoie aussi l'adresse d'envoi direct (POST JSON) pour un envoi par programme.",
       inputSchema: {
         objets: z
           .array(z.string().min(1).max(MAX_OBJET_LENGTH))

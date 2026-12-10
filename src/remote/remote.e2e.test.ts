@@ -359,6 +359,12 @@ describe('connecteur en ligne', () => {
     expect(empty.headers.get('cache-control')).toBe('no-store')
     expect(await empty.json()).toMatchObject({ objets: ['Lampe laiton', 'Vase bleu', 'Casque audio'], photos: [] })
     expect((await lotState('x'.repeat(40))).status).toBe(410)
+    const qr = await localFetch(`${base}/photos/qr`, { headers: { 'X-Lot': listSecret } })
+    expect(qr.status).toBe(200)
+    expect(qr.headers.get('content-type')).toContain('image/svg+xml')
+    expect(qr.headers.get('cache-control')).toBe('no-store')
+    expect(await qr.text()).toContain('<svg')
+    expect((await localFetch(`${base}/photos/qr`, { headers: { 'X-Lot': 'x'.repeat(40) } })).status).toBe(410)
 
     const ids: string[] = []
     for (const [objet, rang, fill] of [[3, 1, 5], [1, 0, 6], [1, 2, 7]] as const) {

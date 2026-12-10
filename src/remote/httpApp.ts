@@ -27,6 +27,7 @@ import { challengeResponse, EbaySignatureVerifier, parseDeletionNotification } f
 import { EbayOAuthProvider, SCOPE, type PendingAuthorization } from './oauthProvider.js'
 import { consentPage, documentationPage, homePage, legalNoticePage, messagePage, photoUploadPage, privacyPage, supportPage, termsPage } from './pages.js'
 import { LotUnavailableError, PhotoLots } from './photoLots.js'
+import QRCode from 'qrcode'
 import type { RemoteSettings } from './settings.js'
 import { sellerIdFor, Tenants } from './tenants.js'
 import type { SharedStore } from '../storage/docStore.js'
@@ -352,6 +353,19 @@ export function createRemoteApp(options: RemoteAppOptions): RemoteApp {
     res.set('Cache-Control', 'no-store')
     try {
       res.json(await photoLots.state(req.get('x-lot') ?? ''))
+    } catch (err) {
+      photoError(res, err)
+    }
+  })
+
+  // QR code du lien, affiché par la page sur ordinateur : on le scanne avec le téléphone pour y ouvrir la même page.
+  server.get('/photos/qr', async (req, res) => {
+    res.set('Cache-Control', 'no-store')
+    try {
+      const secret = req.get('x-lot') ?? ''
+      await photoLots.resolve(secret)
+      const svg = await QRCode.toString(photoLots.link(secret), { type: 'svg', margin: 2, errorCorrectionLevel: 'M' })
+      res.type('image/svg+xml').send(svg)
     } catch (err) {
       photoError(res, err)
     }

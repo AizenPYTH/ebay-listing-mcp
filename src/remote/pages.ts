@@ -115,7 +115,8 @@ export function documentationPage(settings: RemoteSettings): string {
 <li><strong>envoyer_photos</strong>, <strong>photos_recues</strong> : envoi de photos en lot. Claude te donne un lien (depuis ton téléphone
 ou ton ordinateur). Avec la liste de tes objets, la page affiche chaque objet avec son bouton « Ajouter des photos » : tu ranges toi-même
 1 ou plusieurs photos par objet (la première est la photo principale) et tu peux retirer une photo mal placée. Sans liste, tu choisis
-toutes tes photos d’un coup et Claude les répartit d’après l’ordre de prise de vue. Claude reçoit ensuite les photos, objet par objet.</li>
+toutes tes photos d’un coup et Claude les répartit d’après l’ordre de prise de vue. Ouvert sur un ordinateur, le lien affiche un QR code :
+scanne-le avec ton téléphone pour y ouvrir la même page, ou ajoute les photos depuis l’ordinateur. Claude reçoit ensuite les photos, objet par objet.</li>
 </ul>
 <h2>Exemples de demandes</h2>
 <ul>
@@ -287,6 +288,11 @@ export function photoUploadPage(settings: RemoteSettings, nonce: string): string
     settings,
     'Envoyer des photos',
     `<h1>Envoyer tes photos</h1>
+<div id="qr" class="card" style="display:none;text-align:center">
+<p><strong>Tes photos sont sur ton téléphone ?</strong> Scanne ce code avec l’appareil photo du téléphone : cette page s’ouvre dessus.</p>
+<img id="qrimg" alt="QR code du lien d’envoi" width="220" height="220">
+<p style="font-size:.9rem;color:#6e6e73">Ou ajoute les photos depuis cet ordinateur, ci-dessous.</p>
+</div>
 <div class="card">
 <p id="intro">Choisis <strong>toutes tes photos d’un coup</strong> (100 au maximum). Elles sont réduites sur ton appareil, puis déposées sur eBay.
 Prends les photos objet par objet : Claude s’appuie sur l’ordre et l’heure de prise de vue pour les répartir.</p>
@@ -571,6 +577,14 @@ const PHOTO_SCRIPT = `(function () {
   api('GET', '/photos/lot').then(function (r) {
     if (!r.ok) { fail((r.data && r.data.erreur) || 'Lien indisponible : demande un nouveau lien à Claude.'); return; }
     var st = r.data;
+    // Sur ordinateur : QR code pour ouvrir la même page sur le téléphone.
+    if (window.matchMedia && window.matchMedia('(pointer: fine)').matches && window.innerWidth >= 700) {
+      fetch('/photos/qr', { headers: { 'X-Lot': secret } }).then(function (q) { return q.ok ? q.text() : null; }).then(function (svg) {
+        if (!svg) return;
+        document.getElementById('qrimg').src = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+        document.getElementById('qr').style.display = 'block';
+      }, function () {});
+    }
     objets = st.objets || [];
     maxPhotos = st.maxPhotos || 100;
     if (objets.length) {
